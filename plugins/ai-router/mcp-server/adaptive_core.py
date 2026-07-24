@@ -389,6 +389,7 @@ def _controller_state() -> dict[str, Any]:
         "prepared_plan": None,
         "execution": None,
         "compactions": [],
+        "transcript_paths": [],
     }
 
 
@@ -495,6 +496,7 @@ def _session_summary(payload: dict[str, Any], *, resumed: bool) -> dict[str, Any
                 else None
             ),
             "max_planning_passes": MAX_PLANNING_PASSES,
+            "transcript_bound": bool(controller.get("transcript_paths")),
             "prepared_plan": controller.get("prepared_plan"),
             "execution": execution,
         },
@@ -864,11 +866,15 @@ def _controller_session_for_hook(
             continue
         controller = payload.get("controller") or {}
         contracts = (controller.get("planning"), controller.get("execution"))
-        if canonical_transcript and any(
+        transcript_matches = canonical_transcript in set(
+            controller.get("transcript_paths") or []
+        )
+        contract_matches = any(
             isinstance(contract, dict)
             and contract.get("transcript_path") == canonical_transcript
             for contract in contracts
-        ):
+        )
+        if canonical_transcript and (transcript_matches or contract_matches):
             candidates.append((session_path, payload))
     if not candidates:
         return None
@@ -879,6 +885,25 @@ def _controller_session_for_hook(
     if _reconcile_controller(payload, state):
         _atomic_json(session_path, payload)
     return session_path, payload
+
+
+def bind_controller_transcript(
+    session_id: str,
+    transcript_path: str,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    if not transcript_path:
+        raise ValueError("transcript_path is required")
+    state = _state_root(root)
+    session_path, payload = _load_session(session_id, state)
+    canonical_transcript = str(Path(transcript_path).expanduser().resolve())
+    transcripts = payload["controller"].setdefault("transcript_paths", [])
+    if canonical_transcript not in transcripts:
+        transcripts.append(canonical_transcript)
+        payload["controller"]["transcript_paths"] = transcripts[-8:]
+        payload["updated_at"] = _utc_now()
+        _atomic_json(session_path, payload)
+    return _session_summary(payload, resumed=True)
 
 
 def planning_compilation_policy(

@@ -15,7 +15,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Workflow",
+        "matcher": "Workflow|mcp__plugin_ai-router_ai-router__start_session",
         "hooks": [
           {
             "type": "command",

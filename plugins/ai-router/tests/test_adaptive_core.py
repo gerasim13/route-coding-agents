@@ -101,6 +101,21 @@ def register_execution_contract(session: dict, state: Path) -> None:
 
 
 class ControllerHookTests(unittest.TestCase):
+    def test_post_start_session_binds_controller_to_main_transcript(self) -> None:
+        hook_input = {
+            "tool_name": "mcp__plugin_ai-router_ai-router__start_session",
+            "tool_response": {
+                "structuredContent": {
+                    "session_id": "a" * 32,
+                    "state": "INSPECTING",
+                }
+            },
+            "transcript_path": "/tmp/main-session.jsonl",
+        }
+        with mock.patch.object(controller_gate, "bind_controller_transcript") as bind:
+            controller_gate.post_tool(hook_input)
+        bind.assert_called_once_with("a" * 32, "/tmp/main-session.jsonl")
+
     def test_post_workflow_parses_structured_run_id(self) -> None:
         hook_input = {
             "tool_name": "Workflow",
@@ -272,11 +287,9 @@ class AdaptiveSessionTests(unittest.TestCase):
                 root=state,
             )
             transcript = state / "controller.jsonl"
-            adaptive_core.record_workflow_launch(
-                working_directory=str(repo),
-                script_path=str(script),
-                transcript_path=str(transcript),
-                run_id="wf_blocked",
+            adaptive_core.bind_controller_transcript(
+                session["session_id"],
+                str(transcript),
                 root=state,
             )
             adaptive_core.checkpoint_session(
