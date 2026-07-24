@@ -462,7 +462,7 @@ Workflow itself resumes across Claude sessions.
 | Adaptive Controller | `/ai-router:start-workflow`, workflow-only state transitions, user questions |
 | Local Inspector | Non-generating repository and test discovery |
 | Discovery Router | Bounded tasks and tier selection |
-| Planning Workflow Compiler | One registered visible discovery/planner/grill/critic graph |
+| Planning Workflow Compiler | One initial registered graph and at most one finalizing graph after a consolidated user-authority decision |
 | Plan Store | Evidence, decisions, plan, checkpoints |
 | Check Runner | Commands, timeouts, leases, fingerprints, structured evidence |
 | Failure Controller | Signatures, diagnosis, repair, escalation |
@@ -559,8 +559,9 @@ and manual.
 - Provider remaining subscription quotas are not reliably queryable.
 - Full mandatory regression may be expensive but is required for `VERIFIED`.
 - Scope expansion may require more than one approval card in a single task.
-- Grill has no fixed round count; repeated identical unresolved findings become
-  a blocker.
+- Each graph permits one macro repair and one tactical correction. The outer
+  planning cycle permits at most two graphs; the final graph resolves technical
+  uncertainty with explicit assumptions or returns a concrete blocker.
 
 ## Decision log
 
@@ -570,7 +571,8 @@ and manual.
 3. Planning and execution use separate registered native Dynamic Workflow
    graphs; the main session only controls transitions and material questions.
 4. One normal Workflow card approves implementation.
-5. Only material user decisions interrupt planning.
+5. Only one consolidated decision requiring user authority may interrupt the
+   first planning graph. The second graph is final and cannot ask again.
 6. Planning starts at the lowest evidence-appropriate tier and visibly
    escalates when risk is higher.
 7. Every final plan has an independent tier-appropriate critic from another

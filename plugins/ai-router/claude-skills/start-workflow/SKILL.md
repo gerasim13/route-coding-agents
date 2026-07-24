@@ -140,12 +140,21 @@ a redundant `PLANNING` checkpoint.
 
 ## Handle the planning result
 
+The controller permits at most two complete Planning Workflow passes per
+planning cycle: the initial pass and, only when user authority is genuinely
+required, one finalizing pass. Technical uncertainty, architecture choices,
+repository facts, test strategy, implementation shape, and critic findings are
+not user blockers; routed agents resolve them and record explicit assumptions.
+
 The Planning Workflow returns one of:
 
 - `PLAN_READY`: use its exact `route_plan`;
-- `AWAITING_USER_DECISION`: ask only the returned material question, place the
-  answer in the next request `context`, and compile another registered Planning
-  Workflow;
+- `AWAITING_USER_DECISION`: possible only on the first pass. Ask the one
+  consolidated returned user-authority question, place the complete answer in
+  the next request `context`, and compile the final registered Planning
+  Workflow. Do no manual discovery or analysis between the two graphs. The
+  final pass must choose safe reversible technical assumptions and cannot ask
+  again;
 - `BLOCKED`: report the exact external/evidence blocker.
 
 After the native workflow notification, call `session_status` before acting on
@@ -195,8 +204,10 @@ prompt. It reconciles the registered native run:
 - `VERIFIED`: only after every mandatory regression and final verifier passes;
 - `AWAITING_SCOPE_APPROVAL`: show exact required new paths, then replan through
   another registered Planning Workflow after approval;
-- `BLOCKED`: only for a real external blocker or exhausted independent
-  frontier approaches;
+- `BLOCKED`: only for a real external blocker, unavailable user authority, or
+  exhausted independent frontier approaches. Workflow-only enforcement remains
+  active in this state; start a replacement AI Router session to retry or
+  change the objective, never fall back to direct execution;
 - failed/cancelled workflow engine run: recompile or resume a registered graph;
   never fall back to direct sequential execution.
 

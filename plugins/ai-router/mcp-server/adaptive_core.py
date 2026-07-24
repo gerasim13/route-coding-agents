@@ -95,7 +95,8 @@ GENERATED_DIRS = {
     "target",
 }
 CONTROLLER_MODE = "workflow-only"
-CONTROLLER_PROTOCOL_VERSION = 9
+CONTROLLER_PROTOCOL_VERSION = 10
+MAX_PLANNING_PASSES = 2
 CONTROLLER_BLOCKED_TOOLS = {
     "Agent",
     "Bash",
@@ -384,6 +385,7 @@ def _controller_state() -> dict[str, Any]:
     return {
         "mode": CONTROLLER_MODE,
         "planning": None,
+        "planning_cycle": 1,
         "prepared_plan": None,
         "execution": None,
         "compactions": [],
@@ -486,6 +488,13 @@ def _session_summary(payload: dict[str, Any], *, resumed: bool) -> dict[str, Any
                 and active_protocol_version != CONTROLLER_PROTOCOL_VERSION
             ),
             "planning": planning,
+            "planning_cycle": controller.get("planning_cycle"),
+            "planning_pass": (
+                planning.get("planning_pass")
+                if isinstance(planning, dict)
+                else None
+            ),
+            "max_planning_passes": MAX_PLANNING_PASSES,
             "prepared_plan": controller.get("prepared_plan"),
             "execution": execution,
         },
@@ -670,15 +679,26 @@ def _reconcile_controller(payload: dict[str, Any], state: Path) -> bool:
                     {"run_id": contract.get("run_id")},
                 )
             elif result_status == "AWAITING_USER_DECISION":
-                _append_automatic_checkpoint(
-                    payload,
-                    "AWAITING_USER_DECISION",
-                    "registered planning workflow requires a material user decision",
-                    {
-                        "run_id": contract.get("run_id"),
-                        "questions": result.get("material_questions", []),
-                    },
-                )
+                if contract.get("planning_pass", 1) >= MAX_PLANNING_PASSES:
+                    _append_automatic_checkpoint(
+                        payload,
+                        "BLOCKED",
+                        "final planning pass violated the convergence contract",
+                        {
+                            "run_id": contract.get("run_id"),
+                            "blocker": "PLANNING_CONVERGENCE_BUG",
+                        },
+                    )
+                else:
+                    _append_automatic_checkpoint(
+                        payload,
+                        "AWAITING_USER_DECISION",
+                        "registered planning workflow requires one consolidated user-authority decision",
+                        {
+                            "run_id": contract.get("run_id"),
+                            "questions": result.get("material_questions", []),
+                        },
+                    )
             elif result_status == "BLOCKED":
                 _append_automatic_checkpoint(
                     payload,
@@ -722,10 +742,22 @@ def _recovery_directive(payload: dict[str, Any]) -> str:
         "The main conversation must not use Bash, Edit, Write, Agent, Task, "
         "worktree creation, direct model MCP calls, or inline Workflow scripts. "
     )
-    if state in TERMINAL_STATES:
+    if state == "VERIFIED":
         return f"AI Router session is {state}; no controller gate remains active."
+    if state == "BLOCKED":
+        return (
+            prefix
+            + "The router stopped on a concrete blocker. Direct execution remains disabled "
+            "for this workflow-only session. Start a replacement AI Router session to retry "
+            "or change the objective; never bypass the graph with Bash, Agent, or codex exec."
+        )
     if state == "AWAITING_USER_DECISION":
-        return prefix + "Ask the pending material question, then compile the next registered Planning Workflow."
+        return (
+            prefix
+            + "Ask the one consolidated user-authority question, then compile the final "
+            "registered Planning Workflow. That pass must resolve technical uncertainty "
+            "with explicit assumptions and cannot ask another planning question."
+        )
     if state in PLANNING_STATES:
         planning = controller.get("planning") or {}
         if (
@@ -806,6 +838,96 @@ def active_session_for_directory(
     return session_path, payload
 
 
+def _controller_session_for_hook(
+    working_directory: str,
+    transcript_path: str,
+    root: Path | None = None,
+) -> tuple[Path, dict[str, Any]] | None:
+    active = active_session_for_directory(working_directory, root)
+    if active is not None:
+        return active
+    state = _state_root(root)
+    canonical_transcript = ""
+    if transcript_path:
+        try:
+            canonical_transcript = str(Path(transcript_path).expanduser().resolve())
+        except (OSError, RuntimeError):
+            canonical_transcript = ""
+    candidates: list[tuple[Path, dict[str, Any]]] = []
+    for session_path in (state / "sessions").glob("*.json"):
+        try:
+            payload = json.loads(session_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        _upgrade_session(payload)
+        if payload.get("state") not in ACTIVE_STATES | {"BLOCKED"}:
+            continue
+        controller = payload.get("controller") or {}
+        contracts = (controller.get("planning"), controller.get("execution"))
+        if canonical_transcript and any(
+            isinstance(contract, dict)
+            and contract.get("transcript_path") == canonical_transcript
+            for contract in contracts
+        ):
+            candidates.append((session_path, payload))
+    if not candidates:
+        return None
+    session_path, payload = max(
+        candidates,
+        key=lambda item: str(item[1].get("updated_at") or ""),
+    )
+    if _reconcile_controller(payload, state):
+        _atomic_json(session_path, payload)
+    return session_path, payload
+
+
+def planning_compilation_policy(
+    session_id: str,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    state = _state_root(root)
+    session_path, payload = _load_session(session_id, state)
+    if _reconcile_controller(payload, state):
+        _atomic_json(session_path, payload)
+    current = str(payload.get("state"))
+    if current not in PLANNING_STATES:
+        raise ValueError(f"planning workflow cannot be compiled while session is {current}")
+    planning = payload["controller"].get("planning")
+    planning_pass = 1
+    if isinstance(planning, dict):
+        previous_pass = int(planning.get("planning_pass") or 1)
+        status = planning.get("status")
+        protocol_is_stale = planning.get("protocol_version") != CONTROLLER_PROTOCOL_VERSION
+        if status in {"compiled", "launched", "running"} and not protocol_is_stale:
+            raise ValueError("the registered Planning Workflow is still active")
+        if status == "completed":
+            result_status = planning.get("result_status")
+            if result_status == "PLAN_READY":
+                raise ValueError("the registered Planning Workflow already returned PLAN_READY")
+            if result_status != "AWAITING_USER_DECISION":
+                raise ValueError(
+                    "a completed planning workflow may be replaced only after AWAITING_USER_DECISION"
+                )
+            planning_pass = previous_pass + 1
+        else:
+            planning_pass = previous_pass
+    if planning_pass > MAX_PLANNING_PASSES:
+        raise ValueError(
+            "planning pass limit reached; start execution from the best current plan "
+            "or start a replacement AI Router session after a concrete blocker"
+        )
+    return {
+        "planning_cycle": int(payload["controller"].get("planning_cycle") or 1),
+        "planning_pass": planning_pass,
+        "max_planning_passes": MAX_PLANNING_PASSES,
+        "decision_policy": (
+            "finalize_with_assumptions"
+            if planning_pass == MAX_PLANNING_PASSES
+            else "ask_once_for_user_authority"
+        ),
+    }
+
+
 def register_compiled_workflow(
     session_id: str,
     kind: str,
@@ -815,6 +937,8 @@ def register_compiled_workflow(
     script_path: str,
     script_sha256: str,
     plan_id: str | None = None,
+    planning_pass: int | None = None,
+    decision_policy: str | None = None,
     protocol_version: int = CONTROLLER_PROTOCOL_VERSION,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -842,6 +966,14 @@ def register_compiled_workflow(
                 "registered Planning Workflow compiled",
                 {"compilation_id": compilation_id},
             )
+        if planning_pass is None:
+            planning_pass = 1
+        if (
+            not isinstance(planning_pass, int)
+            or isinstance(planning_pass, bool)
+            or planning_pass not in range(1, MAX_PLANNING_PASSES + 1)
+        ):
+            raise ValueError("planning_pass exceeds the controller planning limit")
     elif current not in {"READY_FOR_APPROVAL", "EXECUTING"}:
         raise ValueError(f"execution workflow cannot be registered while session is {current}")
     contract = {
@@ -857,6 +989,13 @@ def register_compiled_workflow(
         "run_id": None,
         "transcript_path": None,
     }
+    if kind == "planning":
+        contract["planning_pass"] = planning_pass
+        contract["decision_policy"] = decision_policy or (
+            "finalize_with_assumptions"
+            if planning_pass == MAX_PLANNING_PASSES
+            else "ask_once_for_user_authority"
+        )
     payload["controller"][kind] = contract
     payload["updated_at"] = _utc_now()
     _atomic_json(session_path, payload)
@@ -873,7 +1012,11 @@ def record_workflow_launch(
 ) -> dict[str, Any]:
     if not re.fullmatch(r"wf_[A-Za-z0-9._-]+", run_id):
         raise ValueError("workflow run_id is invalid")
-    active = active_session_for_directory(working_directory, root)
+    active = _controller_session_for_hook(
+        working_directory,
+        transcript_path,
+        root,
+    )
     if active is None:
         raise ValueError("no active adaptive session exists for this worktree")
     session_path, payload = active
@@ -995,7 +1138,11 @@ def controller_tool_decision(
     working_directory = str(hook_input.get("cwd") or "")
     if not working_directory:
         return {"allow": True, "reason": "hook input has no cwd"}
-    active = active_session_for_directory(working_directory, root)
+    active = _controller_session_for_hook(
+        working_directory,
+        transcript_path,
+        root,
+    )
     if active is None:
         return {"allow": True, "reason": "no active AI Router controller"}
     _, payload = active
@@ -1174,6 +1321,13 @@ def checkpoint_session(
         if not isinstance(prepared, dict) or execution.get("plan_id") != prepared.get("plan_id"):
             raise ValueError("compiled execution workflow does not match the prepared plan")
         _acquire_workflow_lease(payload, state)
+    if current == "AWAITING_SCOPE_APPROVAL" and next_state == "PLANNING":
+        payload["controller"]["planning_cycle"] = (
+            int(payload["controller"].get("planning_cycle") or 1) + 1
+        )
+        payload["controller"]["planning"] = None
+        payload["controller"]["prepared_plan"] = None
+        payload["controller"]["execution"] = None
     now = _utc_now()
     checkpoint = {
         "from": current,

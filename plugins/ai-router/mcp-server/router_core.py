@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
 
-WORKFLOW_PROTOCOL_VERSION = 9
+WORKFLOW_PROTOCOL_VERSION = 10
 
 
 @dataclass(frozen=True)
@@ -830,6 +830,32 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         raise PlanValidationError(["planning request must be an object"])
     normalized = json.loads(json.dumps(request))
     normalized["workflow_protocol_version"] = WORKFLOW_PROTOCOL_VERSION
+    normalized.setdefault("planning_cycle", 1)
+    normalized.setdefault("planning_pass", 1)
+    normalized.setdefault("max_planning_passes", 2)
+    normalized.setdefault("decision_policy", "ask_once_for_user_authority")
+    if (
+        not isinstance(normalized["planning_cycle"], int)
+        or isinstance(normalized["planning_cycle"], bool)
+        or normalized["planning_cycle"] < 1
+    ):
+        errors.append("planning_cycle must be a positive integer")
+    if (
+        not isinstance(normalized["planning_pass"], int)
+        or isinstance(normalized["planning_pass"], bool)
+        or normalized["planning_pass"] not in {1, 2}
+    ):
+        errors.append("planning_pass must be 1 or 2")
+    if (
+        not isinstance(normalized["max_planning_passes"], int)
+        or isinstance(normalized["max_planning_passes"], bool)
+        or normalized["max_planning_passes"] != 2
+    ):
+        errors.append("max_planning_passes must be 2")
+    if not isinstance(normalized["decision_policy"], str) or normalized[
+        "decision_policy"
+    ] not in {"ask_once_for_user_authority", "finalize_with_assumptions"}:
+        errors.append("decision_policy is invalid")
     session_id = normalized.get("session_id")
     if not isinstance(session_id, str) or not re.fullmatch(r"[a-f0-9]{32}", session_id):
         errors.append("session_id must be a 32-character lowercase hex id")
@@ -1093,6 +1119,8 @@ def compile_planning_workflow(request: dict[str, Any], template_path: Path) -> d
         "tier_signals": request["tier_signals"],
         "planning_routes": request["routes"],
         "protocol_version": WORKFLOW_PROTOCOL_VERSION,
+        "planning_pass": request["planning_pass"],
+        "decision_policy": request["decision_policy"],
         "instruction": "Launch the native Workflow tool with scriptPath exactly as returned.",
     }
 

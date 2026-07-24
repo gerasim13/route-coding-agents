@@ -11,6 +11,11 @@ const EXTERNAL_NODE_TIMEOUT_SECONDS = Math.min(
   300,
 )
 const NATIVE_MAX_TURNS = 8
+const FINALIZING_PASS = SPEC.decision_policy === 'finalize_with_assumptions'
+const forcedAssumptions = []
+const DECISION_INSTRUCTION = FINALIZING_PASS
+  ? 'This is the final planning pass. Do not return material_questions or AWAITING_USER_DECISION. Resolve technical uncertainty with the safest reversible assumption, record it in assumptions, and produce an executable plan. Use BLOCKED only for a concrete unavailable user authority, credential, or external dependency.'
+  : 'Ask only for a decision that requires user authority: irreversible or destructive action, product behavior with materially different outcomes, scope expansion, credentials, external access, or paid spend. Resolve ordinary technical and architectural choices yourself and record assumptions.'
 
 const ROUTE_FIELDS = {
   route_status: {
@@ -425,6 +430,21 @@ function materialQuestions(results) {
   return [...new Set(results.flatMap((result) => result?.material_questions || []))]
 }
 
+function consolidatedDecision(questions) {
+  const unique = [...new Set(questions.filter((question) => typeof question === 'string' && question.trim()))]
+  return [
+    'One user-authority reply is required before the final planning pass:',
+    ...unique.map((question, index) => `${index + 1}. ${question}`),
+    'Answer all items in one reply. The next planning pass is final and will not ask again.',
+  ].join('\n')
+}
+
+function assumeQuestions(stage, questions) {
+  for (const question of questions) {
+    forcedAssumptions.push(`${stage}: conservatively resolved during final planning pass: ${question}`)
+  }
+}
+
 async function runDiscovery() {
   if (!SPEC.discovery_tasks.length) return []
   const calls = SPEC.discovery_tasks.map((task) => async () => {
@@ -433,8 +453,10 @@ async function runDiscovery() {
       `Goal: ${SPEC.objective}`,
       `Discovery objective: ${task.objective}`,
       `Local inspection: ${JSON.stringify(SPEC.inspection)}`,
+      `Persisted user/context evidence: ${JSON.stringify(SPEC.context)}`,
       'Return only evidence that changes architecture, scope, tests, routing, or risk.',
-      'Do not write an implementation plan. Ask only a material product, contract, architecture, security, cost, or scope question unavailable from the repository.',
+      'Do not write an implementation plan.',
+      DECISION_INSTRUCTION,
     ].join('\n\n')
     const routed = await runRoutedPool(
       task.routes,
@@ -464,7 +486,8 @@ async function runArchitecture(discovery, correctionEvidence, round, tier) {
     'Produce only a macro architecture envelope. Settle system boundaries, state owners, data flow, lifecycles, public and persistence contracts, concurrency, dependency direction, feasibility, migration, rollback, fatal risks, and contract-level milestones.',
     'Do not plan files, signatures, commands, fixtures, or detailed future tasks.',
     'Prove that the architecture is implementable before optimizing a narrow component.',
-    'Do not ask for repository facts. Ask only a genuinely material user decision.',
+    'Do not ask for repository facts.',
+    DECISION_INSTRUCTION,
   ].filter(Boolean).join('\n\n')
   return runRoutedPool(
     architecturePool(tier),
@@ -525,6 +548,7 @@ async function runMacroGrill(architecture, riskLevel, round) {
       'Use ARCHITECTURE_FATAL only when no bounded correction can satisfy the approved goal.',
       'Use ARCHITECTURE_REPAIRABLE for a precise envelope correction. Use EXTERNAL only for a real unavailable decision or dependency.',
       'PASS only when no macro blocker remains.',
+      DECISION_INSTRUCTION,
     ].join('\n\n')
     const routed = await runRoutedPool(
       assignment.routes,
@@ -590,6 +614,7 @@ async function runTacticalPlanner(architecture, discovery, correctionEvidence, c
     'Return the complete mandatory regression_commands for the final zero-tolerance gate.',
     'Every observed failure remains active work, including timeout, flaky, infrastructure, stale, and pre-existing failures.',
     `This is tactical draft ${correction + 1}; there is no planning permission beyond one correction.`,
+    DECISION_INSTRUCTION,
   ].filter(Boolean).join('\n\n')
   return runRoutedPool(
     tacticalPool(tier),
@@ -707,7 +732,10 @@ function buildRoutePlan(
       planner_route: architecturePlannerRoute,
       critic_route: criticRoute,
       critic_verdict: 'PASS',
-      assumptions: [...architecture.assumptions, ...draft.assumptions],
+      assumptions: [
+        ...architecture.assumptions,
+        ...draft.assumptions,
+      ],
       architecture_envelope: architecture.architecture_envelope,
       original_objective: SPEC.objective,
       future_milestones: draft.future_milestones,
@@ -786,6 +814,7 @@ async function runCritic(draft, architecture, routePlan, tier, architecturePlann
     'Use TACTICAL for one bounded correction. Use EXTERNAL only for a real unavailable user choice or dependency.',
     `This is critic pass ${correction + 1}; at most one tactical correction is permitted.`,
     'PASS only when the immediate wave is executable.',
+    DECISION_INSTRUCTION,
   ].join('\n\n')
   return runRoutedPool(
     criticPool(tier, architecturePlannerRoute),
@@ -812,13 +841,16 @@ if (discoveryFailures.length) {
 }
 const discoveryQuestions = materialQuestions(discovery)
 if (discoveryQuestions.length) {
-  return {
-    status: 'AWAITING_USER_DECISION',
-    route_plan: null,
-    material_questions: discoveryQuestions,
-    blocker: null,
-    discovery,
+  if (!FINALIZING_PASS) {
+    return {
+      status: 'AWAITING_USER_DECISION',
+      route_plan: null,
+      material_questions: [consolidatedDecision(discoveryQuestions)],
+      blocker: null,
+      discovery,
+    }
   }
+  assumeQuestions('discovery', discoveryQuestions)
 }
 
 let architectureTier = SPEC.initial_planning_tier
@@ -858,13 +890,19 @@ while (macroRounds < MAX_MACRO_ROUNDS) {
     }
   }
   if (architecture.status === 'AWAITING_USER_DECISION' || architecture.material_questions.length) {
-    return {
-      status: 'AWAITING_USER_DECISION',
-      route_plan: null,
-      material_questions: architecture.material_questions,
-      blocker: null,
-      discovery,
+    if (!FINALIZING_PASS) {
+      return {
+        status: 'AWAITING_USER_DECISION',
+        route_plan: null,
+        material_questions: [consolidatedDecision(architecture.material_questions)],
+        blocker: null,
+        discovery,
+      }
     }
+    assumeQuestions('architecture', architecture.material_questions)
+    architecture.status = 'DRAFT_READY'
+    architecture.assumptions.push(...architecture.material_questions)
+    architecture.material_questions = []
   }
   if (TIER_LEVEL[architecture.risk_level] > TIER_LEVEL[architectureTier]) {
     architectureCorrections.push({
@@ -893,15 +931,19 @@ while (macroRounds < MAX_MACRO_ROUNDS) {
   macroGrill = await runMacroGrill(architecture, architectureTier, macroRounds)
   const questions = materialQuestions(macroGrill)
   if (questions.length) {
-    return {
-      status: 'AWAITING_USER_DECISION',
-      route_plan: null,
-      material_questions: questions,
-      blocker: null,
-      discovery,
-      architecture_envelope: architecture.architecture_envelope,
-      macro_grill: macroGrill,
+    if (!FINALIZING_PASS) {
+      return {
+        status: 'AWAITING_USER_DECISION',
+        route_plan: null,
+        material_questions: [consolidatedDecision(questions)],
+        blocker: null,
+        discovery,
+        architecture_envelope: architecture.architecture_envelope,
+        macro_grill: macroGrill,
+      }
     }
+    assumeQuestions('architecture-grill', questions)
+    for (const report of macroGrill) report.material_questions = []
   }
   const blockers = macroBlockers(macroGrill)
   if (!blockers.length) break
@@ -988,14 +1030,20 @@ while (tacticalCorrection <= MAX_TACTICAL_CORRECTIONS) {
     }
   }
   if (draft.status === 'AWAITING_USER_DECISION' || draft.material_questions.length) {
-    return {
-      status: 'AWAITING_USER_DECISION',
-      route_plan: null,
-      material_questions: draft.material_questions,
-      blocker: null,
-      discovery,
-      architecture_envelope: architecture.architecture_envelope,
+    if (!FINALIZING_PASS) {
+      return {
+        status: 'AWAITING_USER_DECISION',
+        route_plan: null,
+        material_questions: [consolidatedDecision(draft.material_questions)],
+        blocker: null,
+        discovery,
+        architecture_envelope: architecture.architecture_envelope,
+      }
     }
+    assumeQuestions('near-wave-plan', draft.material_questions)
+    draft.status = 'DRAFT_READY'
+    draft.assumptions.push(...draft.material_questions)
+    draft.material_questions = []
   }
   const findings = semanticDraftFindings(draft)
   if (findings.length) {
@@ -1057,8 +1105,23 @@ while (tacticalCorrection <= MAX_TACTICAL_CORRECTIONS) {
       architecture_envelope: architecture.architecture_envelope,
     }
   }
-  if (critic.verdict === 'PASS' && !critic.material_questions.length) {
+  if (critic.material_questions.length) {
+    if (!FINALIZING_PASS) {
+      return {
+        status: 'AWAITING_USER_DECISION',
+        route_plan: null,
+        material_questions: [consolidatedDecision(critic.material_questions)],
+        blocker: null,
+        discovery,
+        architecture_envelope: architecture.architecture_envelope,
+      }
+    }
+    assumeQuestions('tactical-critic', critic.material_questions)
+    critic.material_questions = []
+  }
+  if (critic.verdict === 'PASS') {
     routePlan.planning.critic_route = routedCritic.route
+    routePlan.planning.assumptions.push(...forcedAssumptions)
     return {
       status: 'PLAN_READY',
       route_plan: routePlan,
@@ -1077,16 +1140,6 @@ while (tacticalCorrection <= MAX_TACTICAL_CORRECTIONS) {
         external_node_timeout_seconds: EXTERNAL_NODE_TIMEOUT_SECONDS,
         native_max_turns: NATIVE_MAX_TURNS,
       },
-    }
-  }
-  if (critic.material_questions.length) {
-    return {
-      status: 'AWAITING_USER_DECISION',
-      route_plan: null,
-      material_questions: critic.material_questions,
-      blocker: null,
-      discovery,
-      architecture_envelope: architecture.architecture_envelope,
     }
   }
   if (critic.finding_type === 'COMPILER') {

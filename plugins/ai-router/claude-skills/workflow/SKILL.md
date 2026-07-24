@@ -54,11 +54,15 @@ criticizes them. It is bounded to an initial macro draft plus one repair and
 one tactical correction. The workflow deterministically injects
 provider/model/effort and escalation ladders into strict RoutePlan v4.
 
-If it returns `AWAITING_USER_DECISION`, ask only that material question and
-compile another registered planning graph with the answer in `context`. If it
-returns `PLAN_READY`, call `session_status`, then call `prepare_plan` with only
-`session_id`; MCP loads the exact registered RoutePlan and rejects any digest
-mismatch without retranscribing the plan through the conversation.
+The controller permits at most two complete planning graphs per cycle. If the
+first returns `AWAITING_USER_DECISION`, ask its one consolidated user-authority
+question and compile the final registered planning graph with the complete
+answer in `context`. Do no manual repository discovery or architecture work
+between graphs. Technical questions must become safe reversible assumptions;
+the final pass cannot ask again. If it returns `PLAN_READY`, call
+`session_status`, then call `prepare_plan` with only `session_id`; MCP loads the
+exact registered RoutePlan and rejects any digest mismatch without
+retranscribing the plan through the conversation.
 
 ## Launch the registered execution graph
 
@@ -75,4 +79,6 @@ main conversation.
 
 After notification or compact/resume, call `session_status`. Continue only
 through registered workflow scripts until the state is `VERIFIED`,
-`AWAITING_SCOPE_APPROVAL`, or a concrete `BLOCKED`.
+`AWAITING_SCOPE_APPROVAL`, or a concrete `BLOCKED`. `BLOCKED` does not disable
+workflow-only enforcement; retry by starting a replacement AI Router session,
+never by invoking a direct worker or `codex exec`.

@@ -608,6 +608,80 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
             self.assertEqual(result["tactical_calls"], 2)
             self.assertEqual(result["architecture_calls"], 1)
 
+    def test_first_pass_consolidates_once_and_final_pass_assumes_technical_choice(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            base_request = {
+                "session_id": "9" * 32,
+                "objective": "Implement a bounded feature",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 10,
+                    "candidate_checks": [],
+                },
+                "discovery_tasks": [],
+                "context": {},
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                first = router_core.compile_planning_workflow(
+                    base_request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+                final = router_core.compile_planning_workflow(
+                    {
+                        **base_request,
+                        "planning_pass": 2,
+                        "decision_policy": "finalize_with_assumptions",
+                        "context": {"user_answer": "Use the safest reversible option"},
+                    },
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+
+            first_run = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    first["script_path"],
+                    "architecture-user-question",
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(first_run.returncode, 0, first_run.stderr)
+            first_result = json.loads(first_run.stdout)["result"]
+            self.assertEqual(first_result["status"], "AWAITING_USER_DECISION")
+            self.assertEqual(len(first_result["material_questions"]), 1)
+            self.assertIn("next planning pass is final", first_result["material_questions"][0])
+
+            final_run = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    final["script_path"],
+                    "finalizing-technical-question",
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(final_run.returncode, 0, final_run.stderr)
+            final_result = json.loads(final_run.stdout)["result"]
+            self.assertEqual(final_result["status"], "PLAN_READY")
+            self.assertEqual(final_result["material_questions"], [])
+            self.assertTrue(
+                any(
+                    "conservatively resolved during final planning pass" in assumption
+                    for assumption in final_result["route_plan"]["planning"]["assumptions"]
+                )
+            )
+
     def test_routine_correction_uses_external_routine_pool(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

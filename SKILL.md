@@ -17,7 +17,10 @@ architecture grill, a one-or-two-task near-wave plan, and independent tactical
 criticism. Planning is bounded to one macro repair, one tactical repair, three
 visible provider attempts per node, 180 seconds per external generation, and
 eight turns per native planning agent instead of endlessly refining distant
-work. A planner that finds
+work. The complete planning cycle is capped at the initial graph plus one
+finalizing graph after a single consolidated user-authority question.
+Technical uncertainty becomes explicit reversible assumptions; it never
+creates another outer planning loop. A planner that finds
 greater risk escalates through a new visible node. The exact returned
 RoutePlan is digest-bound to a separately registered Execution Workflow where
 every model call, deterministic check-suite with per-command evidence,
@@ -46,6 +49,8 @@ Outside Claude, reproduce the same task graph with the harness's native subagent
 - Skip grill for routine plans; require completed adversarial grill with no open blockers for strong/frontier plans.
 - Validate macro architecture before detailing tasks, and detail only the next one or two tasks.
 - Bound planning to two macro drafts, one tactical correction, two visible provider failovers per node, 180 seconds per external attempt, and eight native-agent turns.
+- Bound the outer planning cycle to two complete graphs: initial plus one finalizing pass. Never perform manual controller discovery between them.
+- Keep workflow-only enforcement active after `BLOCKED`; retry through a replacement router session, never through direct execution.
 - Route discovery, dependency mapping, test inventory, log compression, and failure evidence through visible low-cost agents; the controller must not absorb that work.
 
 ## Plan before routing
@@ -83,8 +88,10 @@ one separate strong-or-frontier assumption/architecture/failure-mode griller.
 Frontier, architecture, public or persistence contract, migration,
 concurrency, security, cross-system, destructive, or unclear-rollback work gets
 at least two frontier grill agents from independent providers. Resolve
-repository facts through discovery, ask only material user decisions, revise
-the plan, and repeat until no blocking finding remains.
+repository facts through discovery and ask at most one consolidated question
+covering only decisions that require user authority. The one finalizing pass
+resolves remaining technical choices with explicit assumptions or returns one
+concrete blocker.
 
 ## Verify and escalate
 

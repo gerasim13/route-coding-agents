@@ -14,6 +14,7 @@ from adaptive_core import (
     checkpoint_session,
     inspect_workspace,
     json_digest,
+    planning_compilation_policy,
     registered_route_plan,
     register_compiled_workflow,
     run_check,
@@ -383,8 +384,15 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         ]
         return _text_result(health(routes, PLUGIN_ROOT, fresh=bool(arguments.get("fresh", False))))
     if name == "compile_planning_workflow":
+        request = arguments.get("request")
+        if not isinstance(request, dict):
+            request = {}
+        else:
+            request = dict(request)
+        policy = planning_compilation_policy(str(request.get("session_id") or ""))
+        request.update(policy)
         compiled = compile_planning_workflow(
-            arguments.get("request"),
+            request,
             PLANNING_WORKFLOW_TEMPLATE,
         )
         register_compiled_workflow(
@@ -394,6 +402,8 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             workflow_id=compiled["workflow_id"],
             script_path=compiled["script_path"],
             script_sha256=compiled["script_sha256"],
+            planning_pass=compiled["planning_pass"],
+            decision_policy=compiled["decision_policy"],
             protocol_version=compiled["protocol_version"],
         )
         return _text_result(compiled)
@@ -446,7 +456,7 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any] | None:
         result = {
             "protocolVersion": request.get("params", {}).get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "ai-router", "version": "0.8.3"},
+            "serverInfo": {"name": "ai-router", "version": "0.8.4"},
         }
     elif method == "ping":
         result = {}

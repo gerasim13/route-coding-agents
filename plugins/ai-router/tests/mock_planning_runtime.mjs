@@ -46,8 +46,11 @@ async function agent(prompt, options = {}) {
   if (label.startsWith('architecture:')) {
     architectureCalls += 1
     const routine = planningSpec.initial_planning_tier === 'routine'
+    const asksQuestion =
+      scenario === 'architecture-user-question' ||
+      scenario === 'finalizing-technical-question'
     return routed({
-      status: 'DRAFT_READY',
+      status: asksQuestion ? 'AWAITING_USER_DECISION' : 'DRAFT_READY',
       risk_level: routine ? 'routine' : 'strong',
       architecture_envelope: {
         boundaries: ['mock boundary'],
@@ -58,7 +61,9 @@ async function agent(prompt, options = {}) {
         feasibility: ['mock proof'],
         milestones: ['mock milestone'],
       },
-      material_questions: [],
+      material_questions: asksQuestion
+        ? ['Choose whether the internal cache uses a map or an index']
+        : [],
       assumptions: [],
       blocker: null,
     })

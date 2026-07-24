@@ -137,6 +137,167 @@ class ControllerHookTests(unittest.TestCase):
 
 
 class AdaptiveSessionTests(unittest.TestCase):
+    def test_planning_cycle_allows_one_question_then_forces_final_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            state = root / "state"
+            session = adaptive_core.start_session("Bound planning", str(repo), state)
+            first_policy = adaptive_core.planning_compilation_policy(
+                session["session_id"],
+                state,
+            )
+            self.assertEqual(first_policy["planning_pass"], 1)
+            self.assertEqual(
+                first_policy["decision_policy"],
+                "ask_once_for_user_authority",
+            )
+
+            script = state / "planning-1.js"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text("return {}\n", encoding="utf-8")
+            adaptive_core.register_compiled_workflow(
+                session["session_id"],
+                "planning",
+                compilation_id="planning-1",
+                workflow_id="planning-1",
+                script_path=str(script),
+                script_sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
+                planning_pass=1,
+                root=state,
+            )
+            transcript = state / "main.jsonl"
+            adaptive_core.record_workflow_launch(
+                working_directory=str(repo),
+                script_path=str(script),
+                transcript_path=str(transcript),
+                run_id="wf_question",
+                root=state,
+            )
+            record = transcript.with_suffix("") / "workflows" / "wf_question.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(
+                json.dumps(
+                    {
+                        "status": "completed",
+                        "result": {
+                            "status": "AWAITING_USER_DECISION",
+                            "material_questions": ["Approve destructive migration?"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            waiting = adaptive_core.session_status(
+                session_id=session["session_id"],
+                root=state,
+            )
+            self.assertEqual(waiting["state"], "AWAITING_USER_DECISION")
+            final_policy = adaptive_core.planning_compilation_policy(
+                session["session_id"],
+                state,
+            )
+            self.assertEqual(final_policy["planning_pass"], 2)
+            self.assertEqual(
+                final_policy["decision_policy"],
+                "finalize_with_assumptions",
+            )
+
+            final_script = state / "planning-2.js"
+            final_script.write_text("return {}\n", encoding="utf-8")
+            adaptive_core.register_compiled_workflow(
+                session["session_id"],
+                "planning",
+                compilation_id="planning-2",
+                workflow_id="planning-2",
+                script_path=str(final_script),
+                script_sha256=hashlib.sha256(final_script.read_bytes()).hexdigest(),
+                planning_pass=2,
+                decision_policy="finalize_with_assumptions",
+                root=state,
+            )
+            adaptive_core.record_workflow_launch(
+                working_directory=str(repo),
+                script_path=str(final_script),
+                transcript_path=str(transcript),
+                run_id="wf_illegal_third_question",
+                root=state,
+            )
+            final_record = (
+                transcript.with_suffix("")
+                / "workflows"
+                / "wf_illegal_third_question.json"
+            )
+            final_record.write_text(
+                json.dumps(
+                    {
+                        "status": "completed",
+                        "result": {
+                            "status": "AWAITING_USER_DECISION",
+                            "material_questions": ["Ask again"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            blocked = adaptive_core.session_status(
+                session_id=session["session_id"],
+                root=state,
+            )
+            self.assertEqual(blocked["state"], "BLOCKED")
+            self.assertIn("PLANNING_CONVERGENCE_BUG", json.dumps(blocked))
+
+    def test_blocked_router_session_still_denies_direct_codex_by_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            unrelated_cwd = root / "controller-cwd"
+            unrelated_cwd.mkdir()
+            state = root / "state"
+            session = adaptive_core.start_session("Stay workflow-only", str(repo), state)
+            script = state / "planning.js"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text("return {}\n", encoding="utf-8")
+            adaptive_core.register_compiled_workflow(
+                session["session_id"],
+                "planning",
+                compilation_id="planning-blocked",
+                workflow_id="planning-blocked",
+                script_path=str(script),
+                script_sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
+                root=state,
+            )
+            transcript = state / "controller.jsonl"
+            adaptive_core.record_workflow_launch(
+                working_directory=str(repo),
+                script_path=str(script),
+                transcript_path=str(transcript),
+                run_id="wf_blocked",
+                root=state,
+            )
+            adaptive_core.checkpoint_session(
+                session["session_id"],
+                "BLOCKED",
+                "external blocker",
+                {},
+                state,
+            )
+            decision = adaptive_core.controller_tool_decision(
+                {
+                    "cwd": str(unrelated_cwd),
+                    "transcript_path": str(transcript),
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "codex exec implement"},
+                },
+                state,
+            )
+            self.assertFalse(decision["allow"])
+            self.assertIn("Direct execution remains disabled", decision["reason"])
+
     def test_old_planning_protocol_recompiles_in_same_session(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -7,6 +7,8 @@ AI Router turns multi-model coding delegation into a visible Claude Code Dynamic
 - only the next one or two tasks detailed at a time;
 - deterministic planning bounds: one macro repair, one tactical repair,
   180 seconds per external attempt, and eight native-agent turns;
+- at most two complete planning graphs per cycle: initial plus one finalizing
+  pass after one consolidated user-authority question;
 - risk-gated adversarial grill for strong/frontier architecture;
 - one digest-bound route plan and one native execution approval card;
 - one inspectable workflow agent for every model call;
@@ -59,6 +61,9 @@ containing only the needed discovery, a macro architecture draft, independent
 architecture grill, a near-wave plan for one or two tasks, and an independent
 critic. Corporate LiteLLM, MiniMax, DeepSeek, OpenRouter, Codex, and Claude
 receive explicit roles instead of sitting behind a passive backup chain.
+If the first graph needs user authority, the answer feeds one final graph;
+technical uncertainty becomes explicit assumptions and cannot create a third
+planning pass.
 MCP verifies the returned RoutePlan digest
 before compiling the registered Execution Workflow. Use
 `/ai-router:workflow <precise software task>` as the expert fast path.
@@ -68,7 +73,8 @@ deterministic checks, calibrators, diagnosticians, verifiers, repairs, prompts,
 results, time, and Claude tokens. While a router session is active, plugin
 hooks reject direct main-session `Bash`/edits/model delegation, inline workflow
 scripts, and script digest changes. Compact and resume restore the exact
-controller action from durable state. After a plugin upgrade, ordinary
+controller action from durable state. A concrete `BLOCKED` result keeps this
+gate active, so it cannot silently fall back to `codex exec`. After a plugin upgrade, ordinary
 “continue” detects an old workflow protocol and recompiles the registered graph
 inside the same session.
 Use `/ai-router:usage` for routed external usage and known API cost.
