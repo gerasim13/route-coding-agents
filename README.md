@@ -5,7 +5,8 @@ AI Router turns multi-model coding delegation into a visible Claude Code Dynamic
 - one adaptive entry point that compiles a visible planning graph from a rough task;
 - macro architecture validation before any tactical detail;
 - only the next one or two tasks detailed at a time;
-- a 30-minute planning deadline, one macro repair, and one tactical repair;
+- deterministic planning bounds: one macro repair, one tactical repair,
+  180 seconds per external attempt, and eight native-agent turns;
 - risk-gated adversarial grill for strong/frontier architecture;
 - one digest-bound route plan and one native execution approval card;
 - one inspectable workflow agent for every model call;

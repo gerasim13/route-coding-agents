@@ -364,6 +364,18 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn(exact_command, portable_skill)
         self.assertIn(f'argument-hint: "<rough software goal>"', start_skill)
 
+    def test_configure_and_doctor_cover_check_suite_and_runtime_restrictions(self) -> None:
+        configure = (PLUGIN_ROOT / "bin" / "router-configure").read_text(
+            encoding="utf-8"
+        )
+        doctor = (PLUGIN_ROOT / "bin" / "router-doctor").read_text(
+            encoding="utf-8"
+        )
+        tool = "mcp__plugin_ai-router_ai-router__run_check_suite"
+        self.assertIn(tool, configure)
+        self.assertIn(tool, doctor)
+        self.assertIn("Claude Workflow resume-deterministic templates", doctor)
+
 
 class CompilePlanningWorkflowTests(unittest.TestCase):
     def test_compiles_one_parallel_visible_planning_graph(self) -> None:
@@ -432,6 +444,12 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
             self.assertIn("'claude-best'", source)
             self.assertIn("regression: checkSpecs(draft.regression_commands)", source)
             self.assertNotIn("while (true)", source)
+            self.assertNotIn("Date.now(", source)
+            self.assertNotIn("new Date(", source)
+            self.assertNotIn("Math.random(", source)
+            self.assertNotIn("setTimeout(", source)
+            self.assertIn("const NATIVE_MAX_TURNS = 8", source)
+            self.assertIn("external_node_timeout_seconds", source)
             checked = subprocess.run(
                 ["node", "--check", str(script)],
                 text=True,
@@ -768,13 +786,29 @@ class CompileWorkflowTests(unittest.TestCase):
                 compiled = router_core.compile_workflow(prepared["plan_id"], PLUGIN_ROOT / "workflow" / "execute.template.js")
             script = Path(compiled["script_path"])
             self.assertTrue(script.is_file())
-            self.assertNotIn("/*__AI_ROUTER_PLAN__*/ null", script.read_text(encoding="utf-8"))
-            self.assertNotIn("/*__AI_ROUTER_META__*/ null", script.read_text(encoding="utf-8"))
-            self.assertIn('"workflow_id":"test-workflow"', script.read_text(encoding="utf-8"))
-            self.assertTrue(script.read_text(encoding="utf-8").startswith("export const meta = {"))
-            self.assertIn("agentType: 'ai-router:coding-worker'", script.read_text(encoding="utf-8"))
-            self.assertIn("agentType: 'ai-router:reviewer-readonly'", script.read_text(encoding="utf-8"))
-            self.assertIn("agentType: 'ai-router:external-worker'", script.read_text(encoding="utf-8"))
+            source = script.read_text(encoding="utf-8")
+            self.assertNotIn("/*__AI_ROUTER_PLAN__*/ null", source)
+            self.assertNotIn("/*__AI_ROUTER_META__*/ null", source)
+            self.assertIn('"workflow_id":"test-workflow"', source)
+            self.assertTrue(source.startswith("export const meta = {"))
+            self.assertIn("agentType: 'ai-router:coding-worker'", source)
+            self.assertIn("agentType: 'ai-router:reviewer-readonly'", source)
+            self.assertIn("agentType: 'ai-router:external-worker'", source)
+            self.assertNotIn("Date.now(", source)
+            self.assertNotIn("new Date(", source)
+            self.assertNotIn("Math.random(", source)
+            self.assertNotIn("setTimeout(", source)
+            self.assertNotIn("first_non_green: { anyOf:", source)
+            self.assertIn("failure_signature: 'check-suite-wrapper-error'", source)
+            calibration_start = source.index("async function runNativeCalibration")
+            calibration_end = source.index("async function runCalibrationRoute")
+            self.assertIn("maxTurns: 4", source[calibration_start:calibration_end])
+            calibrate_wave_start = source.index("async function calibrateWave")
+            self.assertIn(
+                "const strongRoute = chooseCalibrationRoute(taskResults)",
+                source[calibrate_wave_start:],
+            )
+            self.assertNotIn("terminalRoutineWave", source)
             self.assertEqual(stat.S_IMODE(script.stat().st_mode), 0o600)
             checked = subprocess.run(["node", "--check", str(script)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual(checked.returncode, 0, checked.stderr)

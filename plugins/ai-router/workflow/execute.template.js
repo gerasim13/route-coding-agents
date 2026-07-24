@@ -70,7 +70,7 @@ const CHECK_SUITE_SCHEMA = {
   type: 'object', additionalProperties: false,
   required: [
     'status', 'level', 'checks_requested', 'checks_completed', 'results',
-    'first_non_green', 'duration_ms', 'zero_tolerance',
+    'duration_ms', 'zero_tolerance',
   ],
   properties: {
     status: { type: 'string', enum: ['PASS', 'FAIL', 'SUSPECTED_FLAKY', 'TIMED_OUT', 'STALE'] },
@@ -78,7 +78,6 @@ const CHECK_SUITE_SCHEMA = {
     checks_requested: { type: 'integer' },
     checks_completed: { type: 'integer' },
     results: { type: 'array', items: CHECK_SCHEMA },
-    first_non_green: { anyOf: [CHECK_SCHEMA, { type: 'null' }] },
     duration_ms: { type: 'integer' },
     zero_tolerance: { type: 'boolean' },
   },
@@ -328,14 +327,41 @@ async function runDeterministicCheckSuite(taskId, level, checks, sequence) {
     '',
     JSON.stringify(args),
   ].join('\n')
-  return agent(prompt, {
-    label: `check-suite:${taskId}:${level}:${sequence}`,
-    phase: level === 'regression' ? 'Final gate' : 'Check',
-    schema: CHECK_SUITE_SCHEMA,
-    model: 'haiku',
-    agentType: 'ai-router:external-worker',
-    maxTurns: 4,
-  })
+  try {
+    return await agent(prompt, {
+      label: `check-suite:${taskId}:${level}:${sequence}`,
+      phase: level === 'regression' ? 'Final gate' : 'Check',
+      schema: CHECK_SUITE_SCHEMA,
+      model: 'haiku',
+      agentType: 'ai-router:external-worker',
+      maxTurns: 4,
+    })
+  } catch (error) {
+    const command = checks[0]?.command || 'check-suite wrapper'
+    return {
+      status: 'STALE',
+      level,
+      checks_requested: checks.length,
+      checks_completed: 0,
+      results: [{
+        status: 'STALE',
+        level,
+        command,
+        attempts: 0,
+        rerun_performed: false,
+        return_code: null,
+        duration_ms: 0,
+        workspace_changed: false,
+        failure_signature: 'check-suite-wrapper-error',
+        stdout_excerpt: '',
+        stderr_excerpt: String(error),
+        log_path: '',
+        zero_tolerance: true,
+      }],
+      duration_ms: 0,
+      zero_tolerance: true,
+    }
+  }
 }
 
 function deterministicCheckKey(check) {
@@ -939,6 +965,7 @@ async function runNativeCalibration(route, completedIds, remainingTasks, taskRes
     schema: CALIBRATION_SCHEMA,
     model: nativeModel(route),
     agentType: 'ai-router:reviewer-readonly',
+    maxTurns: 4,
   }))
 }
 
@@ -967,12 +994,7 @@ function chooseCalibrationRoute(taskResults) {
 
 async function calibrateWave(completedIds, pending, taskResults, wave) {
   const remainingTasks = [...pending.values()]
-  const terminalRoutineWave =
-    remainingTasks.length === 0 &&
-    PLAN.tasks.every((task) => task.complexity === 'routine')
-  const strongRoute = terminalRoutineWave
-    ? 'claude-haiku'
-    : chooseCalibrationRoute(taskResults)
+  const strongRoute = chooseCalibrationRoute(taskResults)
   const strong = await runCalibrationRoute(
     strongRoute,
     completedIds,

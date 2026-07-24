@@ -59,9 +59,11 @@ Planning proves macro feasibility before tactical detail:
    one or two tasks and records distant work as milestones.
 6. The tactical critic gets at most one correction.
 
-The complete planning graph has a 30-minute deadline. A compiler/schema error
-fails immediately. Provider failures use at most two separately visible
-failovers for that node. No condition can start an unbounded planning loop.
+The complete planning graph is deterministic and resumable: it does not read
+the wall clock. A compiler/schema error fails immediately. Provider failures
+use at most two separately visible failovers for that node; each external
+attempt is limited to 180 seconds and each native Claude planning agent to
+eight turns. No condition can start an unbounded planning loop.
 
 At the strongest approved tier, create a separate frontier replanner. It must produce a materially different approach fingerprint before another frontier worker runs. Continue while new evidence or distinct approaches exist. After the task passes verification, discard its escalation state and route the next task from its own complexity.
 

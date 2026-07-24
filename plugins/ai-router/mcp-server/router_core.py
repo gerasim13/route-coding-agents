@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
 
-WORKFLOW_PROTOCOL_VERSION = 8
+WORKFLOW_PROTOCOL_VERSION = 9
 
 
 @dataclass(frozen=True)
@@ -1004,16 +1004,21 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         or budget <= 0
     ):
         errors.append("planning_budget_usd must be null or positive")
-    normalized.setdefault("planning_timeout_seconds", 1800)
-    planning_timeout = normalized["planning_timeout_seconds"]
+    normalized.pop("planning_timeout_seconds", None)
+    normalized.setdefault("planning_node_timeout_seconds", 180)
+    planning_timeout = normalized["planning_node_timeout_seconds"]
     if (
         not isinstance(planning_timeout, int)
         or isinstance(planning_timeout, bool)
-        or not 60 <= planning_timeout <= 1800
+        or not 30 <= planning_timeout <= 300
     ):
-        errors.append("planning_timeout_seconds must be between 60 and 1800")
+        errors.append(
+            "planning_node_timeout_seconds must be between 30 and 300"
+        )
     normalized["planning_limits"] = {
-        "deadline_seconds": planning_timeout if isinstance(planning_timeout, int) else 1800,
+        "external_node_timeout_seconds": (
+            planning_timeout if isinstance(planning_timeout, int) else 180
+        ),
         "macro_rounds": 2,
         "tactical_corrections": 1,
         "provider_failovers_per_node": 2,

@@ -84,7 +84,7 @@ Create a compact planning request:
   ],
   "context": {},
   "planning_budget_usd": null,
-  "planning_timeout_seconds": 1800
+  "planning_node_timeout_seconds": 180
 }
 ```
 
@@ -110,10 +110,13 @@ The compiler creates one graph containing:
 The architecture stage proves system boundaries, owners, data flow,
 lifecycles, invariants, contracts, migration feasibility, rollback, and test
 oracles before tactical detail can begin. It emits only future milestones for
-later waves. The planning graph has a hard 30-minute deadline, at most two
-macro drafts (initial plus one repair), and at most one tactical correction.
-An architecture-fatal finding stops before tactical planning. Compiler or
-external blockers fail closed instead of provoking another planning loop.
+later waves. The planning graph is resume-deterministic: it uses no wall clock,
+permits at most two macro drafts (initial plus one repair), at most one tactical
+correction, at most three visible provider attempts per node, a 180-second
+timeout for each external generation, and eight turns for each native Claude
+planning agent. An architecture-fatal finding stops before tactical planning.
+Compiler or external blockers fail closed instead of provoking another
+planning loop.
 
 A zero-token local preclassifier selects the starting risk tier. Routine work
 uses low-cost external/native routes; strong work deliberately assigns macro

@@ -41,7 +41,7 @@ Call `compile_planning_workflow` with:
 - omit `routes` so the compiler selects independent corporate LiteLLM,
   MiniMax, direct DeepSeek, OpenRouter, Codex, and Claude roles from the
   locally classified tier, escalating visibly when evidence requires it;
-- use the default 1800-second planning deadline;
+- use the default 180-second timeout for each external planning generation;
 - no paid planning budget unless already approved.
 
 Pass the complete `inspect_workspace` result directly as `inspection`; never

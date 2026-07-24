@@ -52,6 +52,7 @@ if [[ -r "$claude_settings" ]] && jq empty "$claude_settings" >/dev/null 2>&1; t
       "mcp__plugin_ai-router_ai-router__checkpoint_session",
       "mcp__plugin_ai-router_ai-router__inspect_workspace",
       "mcp__plugin_ai-router_ai-router__run_check",
+      "mcp__plugin_ai-router_ai-router__run_check_suite",
       "mcp__plugin_ai-router_ai-router__compile_planning_workflow",
       "mcp__plugin_ai-router_ai-router__prepare_plan",
       "mcp__plugin_ai-router_ai-router__compile_workflow",
@@ -86,6 +87,16 @@ if [[ -r "$plugin_root/agents/external-worker.md" ]] \
   pass 'AI Router scoped workflow agents and exact MCP capabilities'
 else
   fail 'AI Router scoped workflow agents missing or stale'
+fi
+
+if [[ -r "$plugin_root/workflow/planning.template.js" ]] \
+  && [[ -r "$plugin_root/workflow/execute.template.js" ]] \
+  && ! grep -Eq 'Date\.now\s*\(|new[[:space:]]+Date\s*\(|Math\.random\s*\(|setTimeout\s*\(' \
+    "$plugin_root/workflow/planning.template.js" \
+    "$plugin_root/workflow/execute.template.js"; then
+  pass 'Claude Workflow resume-deterministic templates'
+else
+  fail 'Claude Workflow templates use a resume-forbidden runtime API'
 fi
 
 if [[ -r "$codex_agents" && -r "$codex_rtk" ]] && grep -q 'RTK.md' "$codex_agents"; then pass 'Codex global RTK instruction'; else fail 'Codex global RTK instruction missing'; fi

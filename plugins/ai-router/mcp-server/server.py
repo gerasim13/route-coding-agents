@@ -446,7 +446,7 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any] | None:
         result = {
             "protocolVersion": request.get("params", {}).get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "ai-router", "version": "0.8.1"},
+            "serverInfo": {"name": "ai-router", "version": "0.8.2"},
         }
     elif method == "ping":
         result = {}

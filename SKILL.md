@@ -14,8 +14,10 @@ invoke `/ai-router:start-workflow <rough software goal>`. It compiles one
 registered visible Planning Workflow for adaptive discovery, zero-token
 initial risk classification, a macro architecture proof, an independent
 architecture grill, a one-or-two-task near-wave plan, and independent tactical
-criticism. Planning stops after 30 minutes, one macro repair, or one tactical
-repair instead of endlessly refining distant work. A planner that finds
+criticism. Planning is bounded to one macro repair, one tactical repair, three
+visible provider attempts per node, 180 seconds per external generation, and
+eight turns per native planning agent instead of endlessly refining distant
+work. A planner that finds
 greater risk escalates through a new visible node. The exact returned
 RoutePlan is digest-bound to a separately registered Execution Workflow where
 every model call, deterministic check-suite with per-command evidence,
@@ -43,7 +45,7 @@ Outside Claude, reproduce the same task graph with the harness's native subagent
 - Require the complete mandatory regression suite to be green before success.
 - Skip grill for routine plans; require completed adversarial grill with no open blockers for strong/frontier plans.
 - Validate macro architecture before detailing tasks, and detail only the next one or two tasks.
-- Bound planning to 30 minutes, two macro drafts, one tactical correction, and two visible provider failovers per node.
+- Bound planning to two macro drafts, one tactical correction, two visible provider failovers per node, 180 seconds per external attempt, and eight native-agent turns.
 - Route discovery, dependency mapping, test inventory, log compression, and failure evidence through visible low-cost agents; the controller must not absorb that work.
 
 ## Plan before routing

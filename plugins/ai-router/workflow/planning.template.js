@@ -3,11 +3,14 @@ export const meta = /*__AI_ROUTER_PLANNING_META__*/ null
 const SPEC = /*__AI_ROUTER_PLANNING_SPEC__*/ null
 const DELEGATE_TOOL = 'mcp__plugin_ai-router_ai-router__delegate'
 const TIER_LEVEL = { routine: 1, strong: 2, frontier: 3 }
-const STARTED_AT = Date.now()
-const DEADLINE_MS = (SPEC.planning_limits?.deadline_seconds || 1800) * 1000
 const MAX_MACRO_ROUNDS = SPEC.planning_limits?.macro_rounds || 2
 const MAX_TACTICAL_CORRECTIONS = SPEC.planning_limits?.tactical_corrections || 1
 const MAX_PROVIDER_ATTEMPTS = (SPEC.planning_limits?.provider_failovers_per_node || 2) + 1
+const EXTERNAL_NODE_TIMEOUT_SECONDS = Math.min(
+  SPEC.planning_limits?.external_node_timeout_seconds || 180,
+  300,
+)
+const NATIVE_MAX_TURNS = 8
 
 const ROUTE_FIELDS = {
   route_status: {
@@ -248,24 +251,6 @@ function providerGroup(route) {
   return 'openrouter'
 }
 
-function planningExpired() {
-  return Date.now() - STARTED_AT >= DEADLINE_MS
-}
-
-function remainingSeconds(defaultSeconds = 900) {
-  const remaining = Math.max(30, Math.floor((DEADLINE_MS - (Date.now() - STARTED_AT)) / 1000))
-  return Math.min(defaultSeconds, remaining)
-}
-
-function deadlineBlocker(phaseName) {
-  return {
-    status: 'BLOCKED',
-    route_plan: null,
-    material_questions: [],
-    blocker: `PLANNING_DEADLINE_EXCEEDED:${phaseName}:30-minute planning budget exhausted`,
-  }
-}
-
 function delegationArgs(route, role, taskId, prompt) {
   const value = {
     workflow_id: `planning-${SPEC.session_id.slice(0, 8)}`,
@@ -275,7 +260,7 @@ function delegationArgs(route, role, taskId, prompt) {
     profile: 'review',
     working_directory: SPEC.working_directory,
     prompt,
-    timeout_seconds: remainingSeconds(),
+    timeout_seconds: EXTERNAL_NODE_TIMEOUT_SECONDS,
   }
   if (SPEC.planning_budget_usd != null) value.budget_usd = SPEC.planning_budget_usd
   return value
@@ -318,7 +303,7 @@ async function runNative(route, prompt, label, phaseName, schema, agentType = 'a
       schema,
       model: nativeModel(route),
       agentType,
-      maxTurns: 16,
+      maxTurns: NATIVE_MAX_TURNS,
     }),
   )
 }
@@ -333,7 +318,6 @@ async function runRoutedPool(routes, role, taskId, prompt, label, phaseName, sch
   let last = null
   const uniqueRoutes = [...new Set(routes)].slice(0, MAX_PROVIDER_ATTEMPTS)
   for (let index = 0; index < uniqueRoutes.length; index += 1) {
-    if (planningExpired()) return { route: uniqueRoutes[index], result: null, deadline: true }
     const route = uniqueRoutes[index]
     const result = await runRouted(
       route,
@@ -344,10 +328,10 @@ async function runRoutedPool(routes, role, taskId, prompt, label, phaseName, sch
       phaseName,
       schema,
     )
-    last = { route, result, deadline: false }
+    last = { route, result }
     if (result?.route_status === 'OK') return last
   }
-  return last || { route: uniqueRoutes[0], result: null, deadline: false }
+  return last || { route: uniqueRoutes[0], result: null }
 }
 
 function seedValue(value) {
@@ -816,7 +800,6 @@ async function runCritic(draft, architecture, routePlan, tier, architecturePlann
 
 phase('Discover')
 const discovery = await runDiscovery()
-if (planningExpired()) return deadlineBlocker('discovery')
 const discoveryFailures = discovery.filter((result) => result?.route_status !== 'OK')
 if (discoveryFailures.length) {
   return {
@@ -846,7 +829,6 @@ let macroGrill = []
 const architectureCorrections = []
 
 while (macroRounds < MAX_MACRO_ROUNDS) {
-  if (planningExpired()) return deadlineBlocker('macro-architecture')
   macroRounds += 1
   phase('Architecture')
   const routedArchitecture = await runArchitecture(
@@ -857,9 +839,6 @@ while (macroRounds < MAX_MACRO_ROUNDS) {
   )
   architecturePlannerRoute = routedArchitecture.route
   architecture = routedArchitecture.result
-  if (routedArchitecture.deadline || planningExpired()) {
-    return deadlineBlocker('macro-architecture')
-  }
   if (!architecture || architecture.route_status !== 'OK') {
     return {
       status: 'BLOCKED',
@@ -912,7 +891,6 @@ while (macroRounds < MAX_MACRO_ROUNDS) {
 
   phase('Architecture grill')
   macroGrill = await runMacroGrill(architecture, architectureTier, macroRounds)
-  if (planningExpired()) return deadlineBlocker('macro-grill')
   const questions = materialQuestions(macroGrill)
   if (questions.length) {
     return {
@@ -980,7 +958,6 @@ if (!architecture) {
 let tacticalCorrection = 0
 let tacticalEvidence = []
 while (tacticalCorrection <= MAX_TACTICAL_CORRECTIONS) {
-  if (planningExpired()) return deadlineBlocker('near-wave-plan')
   phase('Near-wave plan')
   const routedDraft = await runTacticalPlanner(
     architecture,
@@ -990,7 +967,6 @@ while (tacticalCorrection <= MAX_TACTICAL_CORRECTIONS) {
     architectureTier,
   )
   const draft = routedDraft.result
-  if (routedDraft.deadline || planningExpired()) return deadlineBlocker('near-wave-plan')
   if (!draft || draft.route_status !== 'OK') {
     return {
       status: 'BLOCKED',
@@ -1071,7 +1047,6 @@ while (tacticalCorrection <= MAX_TACTICAL_CORRECTIONS) {
     tacticalCorrection,
   )
   const critic = routedCritic.result
-  if (routedCritic.deadline || planningExpired()) return deadlineBlocker('tactical-critic')
   if (!critic || critic.route_status !== 'OK') {
     return {
       status: 'BLOCKED',
@@ -1095,7 +1070,13 @@ while (tacticalCorrection <= MAX_TACTICAL_CORRECTIONS) {
       critic,
       macro_rounds: macroRounds,
       tactical_corrections: tacticalCorrection,
-      elapsed_ms: Date.now() - STARTED_AT,
+      planning_budget: {
+        macro_rounds: MAX_MACRO_ROUNDS,
+        tactical_corrections: MAX_TACTICAL_CORRECTIONS,
+        provider_attempts_per_node: MAX_PROVIDER_ATTEMPTS,
+        external_node_timeout_seconds: EXTERNAL_NODE_TIMEOUT_SECONDS,
+        native_max_turns: NATIVE_MAX_TURNS,
+      },
     }
   }
   if (critic.material_questions.length) {

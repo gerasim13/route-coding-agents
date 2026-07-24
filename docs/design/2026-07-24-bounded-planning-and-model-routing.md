@@ -14,7 +14,8 @@ Date: 2026-07-24
 
 ## Constraints and assumptions
 
-- Initial planning has a 30-minute wall-clock deadline.
+- Initial planning uses deterministic node and round limits compatible with
+  Claude Workflow resume.
 - Macro architecture permits an initial draft and at most one correction.
 - Near-wave planning permits at most one tactical correction.
 - Provider unavailability and malformed responses cause bounded same-phase failover, not replanning.
@@ -64,9 +65,13 @@ The planning workflow allows:
 - one near-wave plan;
 - one tactical correction;
 - one final independent critic;
-- a 30-minute total deadline.
+- a 180-second timeout for each external attempt;
+- at most eight turns for each native Claude planning agent.
 
-Before every generation, the remaining deadline constrains the node timeout. A route may fail over to at most two adequate providers in the same phase. Failover does not consume a semantic correction round.
+A route may fail over to at most two adequate providers in the same phase.
+Failover does not consume a semantic correction round. Wall-clock reads are
+forbidden inside resumable Claude Workflow scripts, so the graph never uses
+`Date.now()` or `new Date()`.
 
 Findings are typed:
 
@@ -204,9 +209,11 @@ Minimal real smoke checks validate exact-model availability and short bounded ge
    - Rejected: merely capping the existing mixed grill loop.
    - Reason: detailed findings must not hide fatal macro contradictions.
 
-3. **Use a 30-minute planning deadline.**
-   - Alternatives: 45 minutes or round-only limits.
-   - Reason: bound subscription and API burn even when calls time out.
+3. **Bound planning so it cannot run for days.**
+   - Rejected: wall-clock reads inside the resumable workflow.
+   - Reason: Claude Workflow forbids `Date.now()` and `new Date()` because they
+     break resume determinism. Fixed rounds, provider attempts, external
+     timeouts, and native-agent turn limits bound the work instead.
 
 4. **Permit one macro correction and one tactical correction.**
    - Rejected: convergence by repeated blocker fingerprints.
