@@ -140,11 +140,15 @@ def post_compact(hook_input: dict[str, Any]) -> None:
         working_directory=str(hook_input.get("cwd") or ""),
         trigger=str(hook_input.get("trigger") or ""),
         compact_summary=str(hook_input.get("compact_summary") or ""),
+        transcript_path=str(hook_input.get("transcript_path") or ""),
     )
 
 
 def recover(hook_input: dict[str, Any]) -> None:
-    context = recovery_context(str(hook_input.get("cwd") or ""))
+    context = recovery_context(
+        str(hook_input.get("cwd") or ""),
+        transcript_path=str(hook_input.get("transcript_path") or ""),
+    )
     if context:
         print(context)
 

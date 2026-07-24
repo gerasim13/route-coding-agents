@@ -1133,9 +1133,14 @@ def record_compaction(
     working_directory: str,
     trigger: str,
     compact_summary: str,
+    transcript_path: str = "",
     root: Path | None = None,
 ) -> dict[str, Any] | None:
-    active = active_session_for_directory(working_directory, root)
+    active = _controller_session_for_hook(
+        working_directory,
+        transcript_path,
+        root,
+    )
     if active is None:
         return None
     session_path, payload = active
@@ -1276,8 +1281,13 @@ def controller_tool_decision(
 def recovery_context(
     working_directory: str,
     root: Path | None = None,
+    transcript_path: str = "",
 ) -> str | None:
-    active = active_session_for_directory(working_directory, root)
+    active = _controller_session_for_hook(
+        working_directory,
+        transcript_path,
+        root,
+    )
     if active is None:
         return None
     _, payload = active

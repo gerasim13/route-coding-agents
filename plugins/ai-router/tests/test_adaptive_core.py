@@ -310,6 +310,22 @@ class AdaptiveSessionTests(unittest.TestCase):
             )
             self.assertFalse(decision["allow"])
             self.assertIn("Direct execution remains disabled", decision["reason"])
+            recovery = adaptive_core.recovery_context(
+                str(unrelated_cwd),
+                state,
+                transcript_path=str(transcript),
+            )
+            self.assertIsNotNone(recovery)
+            self.assertIn(session["session_id"], recovery)
+            compacted = adaptive_core.record_compaction(
+                working_directory=str(unrelated_cwd),
+                transcript_path=str(transcript),
+                trigger="manual",
+                compact_summary="resume the bound controller",
+                root=state,
+            )
+            self.assertIsNotNone(compacted)
+            self.assertEqual(compacted["session_id"], session["session_id"])
 
     def test_old_planning_protocol_recompiles_in_same_session(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
