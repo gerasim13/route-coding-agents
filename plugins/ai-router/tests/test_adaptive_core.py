@@ -152,6 +152,119 @@ class ControllerHookTests(unittest.TestCase):
 
 
 class AdaptiveSessionTests(unittest.TestCase):
+    def test_architecture_contract_persists_across_intermediate_execution_wave(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            state = root / "state"
+            session = adaptive_core.start_session(
+                "Implement a campaign in rolling waves",
+                str(repo),
+                state,
+            )
+            architecture_contract = {
+                "schema_version": 1,
+                "status": "LOCKED",
+                "version": 1,
+                "risk_level": "strong",
+                "architecture_envelope": {
+                    "invariants": ["kithara-file owns resource reads"]
+                },
+                "assumptions": [],
+                "planner_route": "codex-sol",
+                "grill": {
+                    "verdict": "PASS",
+                    "routes": ["codex-sol", "claude-opus"],
+                    "roles": ["ownership-breaker", "contract-breaker"],
+                    "rounds": 1,
+                },
+            }
+            route_plan = {
+                "workflow_id": "bound-plan",
+                "planning": {
+                    "architecture_contract": architecture_contract,
+                    "future_milestones": ["next bounded wave"],
+                },
+            }
+            complete_planning_contract(session, repo, state, route_plan)
+            planned = adaptive_core.session_status(
+                session_id=session["session_id"],
+                root=state,
+            )
+            persisted = planned["controller"]["architecture_contract"]
+            self.assertEqual(persisted["status"], "LOCKED")
+            self.assertTrue(persisted["contract_digest"])
+
+            adaptive_core.checkpoint_session(
+                session["session_id"],
+                "READY_FOR_APPROVAL",
+                "wave plan prepared",
+                {},
+                state,
+            )
+            register_execution_contract(session, state)
+            adaptive_core.checkpoint_session(
+                session["session_id"],
+                "EXECUTING",
+                "wave execution started",
+                {},
+                state,
+            )
+            execution_script = state / "compiled-execution.js"
+            transcript = state / "claude-session.jsonl"
+            adaptive_core.record_workflow_launch(
+                working_directory=str(repo),
+                script_path=str(execution_script),
+                transcript_path=str(transcript),
+                run_id="wf_execution_wave",
+                root=state,
+            )
+            record = (
+                transcript.with_suffix("")
+                / "workflows"
+                / "wf_execution_wave.json"
+            )
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(
+                json.dumps(
+                    {
+                        "status": "completed",
+                        "result": {
+                            "status": "WAVE_COMPLETE",
+                            "workflow_id": "bound-plan",
+                            "calibration": {"verdict": "CONTINUE"},
+                            "next_milestones": ["next bounded wave"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            resumed = adaptive_core.session_status(
+                session_id=session["session_id"],
+                root=state,
+            )
+            self.assertEqual(resumed["state"], "CONTRACT_LOCKED")
+            self.assertEqual(resumed["controller"]["wave_index"], 1)
+            self.assertEqual(
+                resumed["controller"]["architecture_contract"]["contract_digest"],
+                persisted["contract_digest"],
+            )
+            self.assertIsNone(resumed["controller"]["planning"])
+            self.assertIsNone(resumed["controller"]["execution"])
+            policy = adaptive_core.planning_compilation_policy(
+                session["session_id"],
+                state,
+            )
+            self.assertEqual(policy["planning_mode"], "wave")
+            self.assertEqual(policy["wave_index"], 1)
+            self.assertEqual(
+                policy["architecture_contract"]["contract_digest"],
+                persisted["contract_digest"],
+            )
+
     def test_planning_cycle_allows_one_question_then_forces_final_pass(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -782,6 +895,90 @@ class WorkspaceInspectionTests(unittest.TestCase):
             self.assertIn("npm run build", commands)
             self.assertEqual(result["working_directory"], str(repo.resolve()))
             self.assertTrue(result["head"])
+
+    def test_repository_context_resolves_root_nested_and_referenced_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            init_repo(repo)
+            (repo / "AGENTS.md").write_text(
+                "Root rules\n@docs/workflow.md\n",
+                encoding="utf-8",
+            )
+            (repo / "CLAUDE.md").write_text("Claude root rules\n", encoding="utf-8")
+            (repo / "docs").mkdir()
+            (repo / "docs" / "workflow.md").write_text(
+                "Mandatory workflow\n",
+                encoding="utf-8",
+            )
+            (repo / "src").mkdir()
+            (repo / "src" / "AGENTS.md").write_text(
+                "Nested source rules\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "CONTEXT.md").write_text(
+                "Source architecture context\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "lib.rs").write_text("pub fn value() {}\n", encoding="utf-8")
+
+            contract = adaptive_core.resolve_repository_context(
+                repo,
+                ["src/lib.rs"],
+                architecture_contract={"invariants": ["source owns value"]},
+            )
+
+            self.assertEqual(contract["schema_version"], 1)
+            self.assertFalse(contract["rules_absent"])
+            self.assertEqual(contract["target_paths"], ["src/lib.rs"])
+            self.assertEqual(
+                [source["path"] for source in contract["sources"]],
+                [
+                    "AGENTS.md",
+                    "CLAUDE.md",
+                    "docs/workflow.md",
+                    "src/AGENTS.md",
+                    "src/CONTEXT.md",
+                ],
+            )
+            self.assertEqual(contract["sources"][-1]["scope"], "src")
+            self.assertTrue(contract["architecture_contract_digest"])
+            adaptive_core.validate_repository_context(contract)
+
+    def test_repository_context_rejects_stale_rule_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            init_repo(repo)
+            rule = repo / "AGENTS.md"
+            rule.write_text("First rule\n", encoding="utf-8")
+            contract = adaptive_core.resolve_repository_context(repo, ["."])
+            rule.write_text("Changed rule\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "mandatory repository rule changed after planning",
+            ):
+                adaptive_core.validate_repository_context(contract)
+
+    def test_inspection_embeds_exact_repository_context(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            init_repo(repo)
+            (repo / "AGENTS.md").write_text("Never use unwrap\n", encoding="utf-8")
+            (repo / "crate").mkdir()
+            (repo / "crate" / "AGENTS.md").write_text(
+                "Run crate checks\n",
+                encoding="utf-8",
+            )
+
+            result = adaptive_core.inspect_workspace(str(repo))
+            context = result["repository_context"]
+
+            self.assertEqual(context["source_count"], 2)
+            self.assertIn(
+                "Never use unwrap",
+                "\n".join(source["content"] for source in context["sources"]),
+            )
+            adaptive_core.validate_repository_context(context)
 
 
 class CheckRunnerTests(unittest.TestCase):

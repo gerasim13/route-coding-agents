@@ -1,16 +1,21 @@
 # route-coding-agents / AI Router
 
-AI Router turns multi-model coding delegation into a visible Claude Code Dynamic Workflow:
+AI Router turns multi-model coding delegation into a durable sequence of
+visible Claude Code Dynamic Workflows:
 
 - one adaptive entry point that compiles a visible planning graph from a rough task;
-- macro architecture validation before any tactical detail;
+- one persistent, versioned macro ArchitectureContract for the campaign;
+- architecture validation before any tactical detail, reopened only by
+  evidence against a named invariant;
 - only the next one or two tasks detailed at a time;
 - deterministic planning bounds: one macro repair, one tactical repair,
   180 seconds per external attempt, and eight native-agent turns;
 - at most two complete planning graphs per cycle: initial plus one finalizing
   pass after one consolidated user-authority question;
 - risk-gated adversarial grill for strong/frontier architecture;
-- one digest-bound route plan and one native execution approval card;
+- one digest-bound route plan and one native execution approval card per wave;
+- exact root/nested repository-agent rules passed to every model-backed node,
+  with a required context receipt;
 - one inspectable workflow agent for every model call;
 - a workflow-only controller hook that blocks silent serial fallback;
 - compact/resume recovery from durable MCP state;
@@ -56,16 +61,24 @@ Start a new Claude session, then run:
 ```
 
 `/ai-router:start-workflow` first performs a free local inspection and
-zero-token risk classification, then compiles one registered Planning Workflow
-containing only the needed discovery, a macro architecture draft, independent
-architecture grill, a near-wave plan for one or two tasks, and an independent
-critic. Corporate LiteLLM, MiniMax, DeepSeek, OpenRouter, Codex, and Claude
-receive explicit roles instead of sitting behind a passive backup chain.
-If the first graph needs user authority, the answer feeds one final graph;
-technical uncertainty becomes explicit assumptions and cannot create a third
-planning pass.
-MCP verifies the returned RoutePlan digest
-before compiling the registered Execution Workflow. Use
+zero-token risk classification. The inspection resolves the exact applicable
+root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, and their explicit
+Markdown imports. Every model-backed node receives that scoped
+`RepositoryContextContract` and must return its digest receipt.
+
+The first registered Planning Workflow contains only needed discovery, a macro
+architecture draft, an independent fundamental-blocker grill, a near-wave plan
+for one or two tasks, and an independent critic. It locks a persistent
+ArchitectureContract. Each Execution Workflow implements and calibrates one
+short wave. If future milestones remain, ordinary “continue” compiles the next
+planning wave in the same session and reuses the locked contract without
+another macro grill. Concrete evidence against one named invariant triggers a
+bounded amendment. Corporate LiteLLM, MiniMax, DeepSeek, OpenRouter, Codex, and
+Claude receive explicit visible roles instead of sitting behind a passive
+backup chain. Within any wave, one genuine user-authority question may feed one
+finalizing planning graph; technical uncertainty becomes explicit assumptions.
+MCP verifies the returned RoutePlan digest before compiling each registered
+Execution Workflow. Use
 `/ai-router:workflow <precise software task>` as the expert fast path.
 
 Use `/workflows` before and after approval to inspect planning, workers,
@@ -73,7 +86,8 @@ deterministic checks, calibrators, diagnosticians, verifiers, repairs, prompts,
 results, time, and Claude tokens. While a router session is active, plugin
 hooks reject direct main-session `Bash`/edits/model delegation, inline workflow
 scripts, and script digest changes. Compact and resume restore the exact
-controller action from durable state. A concrete `BLOCKED` result keeps this
+controller action, locked architecture, wave index, and calibration evidence
+from durable state. A concrete `BLOCKED` result keeps this
 gate active, so it cannot silently fall back to `codex exec`. After a plugin upgrade, ordinary
 “continue” detects an old workflow protocol and recompiles the registered graph
 inside the same session.

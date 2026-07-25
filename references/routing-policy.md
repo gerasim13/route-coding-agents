@@ -47,23 +47,35 @@ and the compact summary.
 
 ## Bounded planning
 
-Planning proves macro feasibility before tactical detail:
+Planning establishes one persistent campaign architecture before tactical
+detail:
 
 1. Independent discovery gathers only missing repository facts.
-2. A macro draft describes owners, boundaries, data/lifecycle flow, contracts,
-   migration, rollback, and executable oracles without file-by-file steps.
+2. A macro draft describes boundaries, state owners, dependency direction,
+   data/lifecycle flow, named invariants, non-goals, and falsification oracles
+   without file-by-file steps.
 3. An independent griller can return `ARCHITECTURE_FATAL`,
    `ARCHITECTURE_REPAIRABLE`, or `EXTERNAL`.
 4. At most one repair draft is allowed.
 5. Only after the architecture passes, the tactical planner details the next
    one or two tasks and records distant work as milestones.
 6. The tactical critic gets at most one correction.
+7. The accepted `ArchitectureContract` persists across all later waves.
+8. Later waves skip macro drafting and grill. Calibration may reopen the
+   contract only with concrete evidence against one named invariant; an
+   amendment changes only contradicted clauses.
 
-The complete planning graph is deterministic and resumable: it does not read
-the wall clock. A compiler/schema error fails immediately. Provider failures
-use at most two separately visible failovers for that node; each external
-attempt is limited to 180 seconds and each native Claude planning agent to
-eight turns. No condition can start an unbounded planning loop.
+Each planning graph is deterministic and resumable: it does not read the wall
+clock. A compiler/schema error fails immediately. Provider failures use at
+most two separately visible failovers for that node; each external attempt is
+limited to 180 seconds and each native Claude planning agent to eight turns.
+No condition can start an unbounded planning loop.
+
+Before any model-backed node starts, resolve the exact applicable root and
+nested `AGENTS.md`, `CLAUDE.md`, and `CONTEXT.md`, plus safe explicit Markdown
+imports. Scope them to the node's allowed paths, preserve nested precedence,
+and bind them to a manifest digest. The model must return the exact
+`context_receipt`; the verifier checks both the receipt and rule compliance.
 
 At the strongest approved tier, create a separate frontier replanner. It must produce a materially different approach fingerprint before another frontier worker runs. Continue while new evidence or distinct approaches exist. After the task passes verification, discard its escalation state and route the next task from its own complexity.
 

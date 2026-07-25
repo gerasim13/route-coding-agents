@@ -111,6 +111,16 @@ host="${base_url#*://}"
 host="${host%%/*}"
 host="${host%%:*}"
 
+if [[ "$provider" == extra_litellm ]]; then
+  bypass="${NO_PROXY:-${no_proxy:-}}"
+  case ",$bypass," in
+    *",$host,"*) ;;
+    *) bypass="${bypass:+$bypass,}$host" ;;
+  esac
+  export NO_PROXY="$bypass"
+  export no_proxy="$bypass"
+fi
+
 if command -v scutil >/dev/null 2>&1 && command -v dig >/dev/null 2>&1; then
   split_dns_server=$(scutil --dns 2>/dev/null | awk -v target="$host" '
     /^resolver #/ { domain=""; nameserver="" }

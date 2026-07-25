@@ -11,22 +11,19 @@ Use one supervisor to plan a graph of bounded workers and independent verifiers.
 
 When running in Claude Code/Desktop with the `ai-router` plugin installed,
 invoke `/ai-router:start-workflow <rough software goal>`. It compiles one
-registered visible Planning Workflow for adaptive discovery, zero-token
-initial risk classification, a macro architecture proof, an independent
-architecture grill, a one-or-two-task near-wave plan, and independent tactical
-criticism. Planning is bounded to one macro repair, one tactical repair, three
-visible provider attempts per node, 180 seconds per external generation, and
-eight turns per native planning agent instead of endlessly refining distant
-work. The complete planning cycle is capped at the initial graph plus one
-finalizing graph after a single consolidated user-authority question.
-Technical uncertainty becomes explicit reversible assumptions; it never
-creates another outer planning loop. A planner that finds
-greater risk escalates through a new visible node. The exact returned
-RoutePlan is digest-bound to a separately registered Execution Workflow where
-every model call, deterministic check-suite with per-command evidence,
+registered visible Planning Workflow that locks a persistent macro
+`ArchitectureContract`, then a separately registered Execution Workflow for
+only the next one or two tasks. Later waves reuse the contract and skip macro
+planning; concrete evidence against a named invariant triggers a bounded
+amendment instead of speculative replanning. Each planning wave is bounded to
+one macro repair when applicable, one tactical repair, three visible provider
+attempts per node, 180 seconds per external generation, and eight turns per
+native planning agent. A single user-authority question may cause one
+finalizing pass inside that wave. Technical uncertainty becomes explicit
+reversible assumptions. Every model call, deterministic check-suite,
 calibrator, diagnostician, verifier, repair, and replan is visible. Controller
-hooks prevent silent serial fallback and recover state after compact. Inspect
-both graphs through `/workflows`. Use
+hooks prevent silent serial fallback and persist campaign state across
+`/compact`. Inspect all graphs through `/workflows`. Use
 `/ai-router:workflow <precise software task>` only as the expert fast path.
 
 Outside Claude, reproduce the same task graph with the harness's native subagents/tasks. Do not claim Claude's workflow UI in Codex, OpenCode, or Warp.
@@ -49,13 +46,19 @@ Outside Claude, reproduce the same task graph with the harness's native subagent
 - Skip grill for routine plans; require completed adversarial grill with no open blockers for strong/frontier plans.
 - Validate macro architecture before detailing tasks, and detail only the next one or two tasks.
 - Bound planning to two macro drafts, one tactical correction, two visible provider failovers per node, 180 seconds per external attempt, and eight native-agent turns.
-- Bound the outer planning cycle to two complete graphs: initial plus one finalizing pass. Never perform manual controller discovery between them.
+- Bound each wave's planning cycle to two complete graphs: initial plus one finalizing pass. Never perform manual controller discovery between them.
 - Keep workflow-only enforcement active after `BLOCKED`; retry through a replacement router session, never through direct execution.
 - Route discovery, dependency mapping, test inventory, log compression, and failure evidence through visible low-cost agents; the controller must not absorb that work.
+- Resolve applicable root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, and
+  explicit Markdown imports before planning. Send their exact scoped content
+  to every model-backed node and reject a missing or mismatched
+  `context_receipt`.
+- Persist one architecture contract across the campaign. Reopen it only when
+  calibration presents concrete evidence against a named invariant.
 
 ## Plan before routing
 
-For each bounded task, show:
+For each current-wave task, show:
 
 - objective, artifact, allowed paths, and non-goals;
 - dependencies and whether it can run concurrently;
@@ -115,8 +118,11 @@ approved for build tasks; otherwise request a scope amendment and a new
 workflow card.
 
 After every completed dependency wave, calibrate actual evidence against the
-macro architecture and detail only the next one or two tasks. Do not expand
-distant milestones into speculative file-by-file plans.
+persistent macro architecture. Continue with a fresh one-or-two-task wave in
+the same session; do not run the campaign final gate while future milestones
+remain. Reopen architecture only for a proven named-invariant contradiction,
+and amend only the affected clauses. Do not expand distant milestones into
+speculative file-by-file plans.
 
 ## Use the bundled runner outside native workflows
 

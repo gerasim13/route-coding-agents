@@ -1,6 +1,6 @@
 ---
 name: start-workflow
-description: Adaptively turn a rough software goal into one registered visible Planning Workflow and one registered visible Execution Workflow with routed agents, adversarial grill, verification, escalation, and compact-safe recovery. Use only when the user explicitly invokes /ai-router:start-workflow.
+description: Turn a rough software goal into one durable campaign of visible Planning and Execution Workflow waves with a persistent architecture contract, routed agents, verification, escalation, and compact-safe recovery. Use only when the user explicitly invokes /ai-router:start-workflow.
 argument-hint: "<rough software goal>"
 disable-model-invocation: true
 ---
@@ -48,9 +48,16 @@ non-generating pass for:
 - canonical worktree, branch, HEAD, fingerprint, and current changes;
 - repository markers and language shape;
 - candidate targeted, affected, and regression commands.
+- the exact applicable root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`,
+  plus explicit Markdown rule imports, assembled as a digest-bound
+  `RepositoryContextContract`.
 
 Do not read `.env`, credentials, secrets, production data, or unrelated files.
 Any observed failure is active work. “Pre-existing” records provenance only.
+Pass the complete inspection result unchanged. Every model-backed planning and
+execution node receives the exact applicable rules and must return the expected
+`context_receipt`; a missing, stale, or mismatched receipt invalidates that
+node. Verifiers check repository-rule compliance as well as executable results.
 
 ## Compile one visible Planning Workflow
 
@@ -99,7 +106,7 @@ across healthy corporate LiteLLM, MiniMax, OpenRouter, direct DeepSeek, and
 Codex Luna routes using recent routed usage. Specify `routes` only when the
 task needs a known capability or provider-independent failover.
 
-The compiler creates one graph containing:
+On the first campaign wave, the compiler creates one graph containing:
 
 1. parallel bounded discovery;
 2. a macro architecture draft with no file-level task choreography;
@@ -107,16 +114,27 @@ The compiler creates one graph containing:
 4. a near-wave plan for only the next one or two executable tasks;
 5. an independent tactical critic.
 
-The architecture stage proves system boundaries, owners, data flow,
-lifecycles, invariants, contracts, migration feasibility, rollback, and test
-oracles before tactical detail can begin. It emits only future milestones for
-later waves. The planning graph is resume-deterministic: it uses no wall clock,
-permits at most two macro drafts (initial plus one repair), at most one tactical
-correction, at most three visible provider attempts per node, a 180-second
-timeout for each external generation, and eight turns for each native Claude
-planning agent. An architecture-fatal finding stops before tactical planning.
-Compiler or external blockers fail closed instead of provoking another
-planning loop.
+The architecture stage produces a persistent `ArchitectureContract` containing
+system boundaries, state owners, dependency direction, lifecycles, data flow,
+named invariants, falsification oracles, non-goals, and milestones. The grill
+looks only for fundamental blockers that would make the architecture
+impossible; it does not pre-plan distant implementation. Once locked, the same
+contract survives compaction and every later wave.
+
+Later planning waves reuse the locked contract and skip macro drafting and
+architecture grill. They perform only bounded discovery needed by current
+evidence, detail the next one or two tasks, and run one independent tactical
+critic. An architecture amendment is allowed only after calibration reports
+concrete repository evidence against one named invariant; the amendment graph
+changes only the contradicted clauses and preserves the rest.
+
+Every planning graph is resume-deterministic: it uses no wall clock, permits at
+most two macro drafts on initial architecture or amendment (initial plus one
+repair), at most one tactical correction, at most three visible provider
+attempts per node, a 180-second timeout for each external generation, and eight
+turns for each native Claude planning agent. An architecture-fatal finding
+stops before tactical planning. Compiler or external blockers fail closed
+instead of provoking another planning loop.
 
 A zero-token local preclassifier selects the starting risk tier. Routine work
 uses low-cost external/native routes; strong work deliberately assigns macro
@@ -140,11 +158,13 @@ a redundant `PLANNING` checkpoint.
 
 ## Handle the planning result
 
-The controller permits at most two complete Planning Workflow passes per
-planning cycle: the initial pass and, only when user authority is genuinely
-required, one finalizing pass. Technical uncertainty, architecture choices,
-repository facts, test strategy, implementation shape, and critic findings are
-not user blockers; routed agents resolve them and record explicit assumptions.
+The controller permits at most two complete Planning Workflow passes within
+each wave: the initial pass and, only when user authority is genuinely
+required, one finalizing pass. This bound resets for the next execution wave;
+it never triggers another macro architecture grill unless a named invariant
+has been falsified. Technical uncertainty, architecture choices, repository
+facts, test strategy, implementation shape, and critic findings are not user
+blockers; routed agents resolve them and record explicit assumptions.
 
 The Planning Workflow returns one of:
 
@@ -191,7 +211,8 @@ The compiled graph owns:
 - escalation to a stronger route instead of stopping after a weak failure;
 - independent verification of every worker and existing-test change;
 - calibration at dependency boundaries;
-- the mandatory complete regression suite and final verifier ladder.
+- the mandatory complete regression suite and final verifier ladder only when
+  the current wave genuinely completes the campaign.
 
 Never poll by starting another agent or execute fallback work in the main
 conversation. `/workflows` is the live graph and drill-down UI.
@@ -201,6 +222,16 @@ conversation. `/workflows` is the live graph and drill-down UI.
 Call `session_status` after the workflow notification or on the next user
 prompt. It reconciles the registered native run:
 
+- `WAVE_COMPLETE`: the controller persists calibration evidence, increments the
+  wave, returns to `CONTRACT_LOCKED`, and releases the prior graph. On ordinary
+  “continue,” compile the next registered Planning Workflow in the same
+  session. The server injects `planning_mode=wave`, the locked contract, and the
+  next wave index automatically; do not ask for a special continuation command;
+- `WAVE_REPLAN_REQUIRED`: compile the next bounded wave from the new evidence
+  in the same session without reopening macro architecture;
+- `ARCHITECTURE_AMENDMENT_REQUIRED`: compile one registered amendment planning
+  graph. Change only clauses contradicted by the named invariant and evidence,
+  then lock the new contract version before continuing;
 - `VERIFIED`: only after every mandatory regression and final verifier passes;
 - `AWAITING_SCOPE_APPROVAL`: show exact required new paths, then replan through
   another registered Planning Workflow after approval;
@@ -211,5 +242,9 @@ prompt. It reconciles the registered native run:
 - failed/cancelled workflow engine run: recompile or resume a registered graph;
   never fall back to direct sequential execution.
 
-Compaction and resume hooks restore this state automatically. There is no
-successful state with a known failure.
+If the conversation context becomes large after architecture or any wave,
+briefly tell the user it is safe to run `/compact`. After compact, ordinary
+“continue” plus `session_status` restores the campaign, locked contract, wave
+index, calibration evidence, and exact next registered action. Never require a
+new conversation merely to cross a phase boundary. There is no successful
+state with a known failure.

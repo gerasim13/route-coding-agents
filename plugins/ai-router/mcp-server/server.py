@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from adaptive_core import (
+    attach_repository_context,
     bind_prepared_plan,
     checkpoint_session,
     inspect_workspace,
@@ -87,6 +88,8 @@ TOOLS = [
                         "PLANNING",
                         "GRILLING",
                         "CRITIQUING",
+                        "CONTRACT_LOCKED",
+                        "ARCHITECTURE_AMENDMENT_REQUIRED",
                         "READY_FOR_APPROVAL",
                         "EXECUTING",
                         "AWAITING_SCOPE_APPROVAL",
@@ -187,7 +190,7 @@ TOOLS = [
     },
     {
         "name": "compile_planning_workflow",
-        "description": "Compile and register one visible read-only Planning Workflow graph for discovery, frontier planning, risk-gated architectural grill, and independent criticism. Inline or ad-hoc planning workflows are rejected by the controller hook.",
+        "description": "Compile and register the next visible read-only Planning Workflow graph. The controller selects initial architecture, locked-contract wave, or evidence-bounded amendment mode. Inline or ad-hoc planning workflows are rejected by the controller hook.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -414,6 +417,7 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             if isinstance(session_id_argument, str) and session_id_argument
             else arguments.get("plan")
         )
+        plan = attach_repository_context(plan)
         prepared = prepare_plan(plan)
         session_id = prepared.get("session_id")
         if session_id:
@@ -456,7 +460,7 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any] | None:
         result = {
             "protocolVersion": request.get("params", {}).get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "ai-router", "version": "0.8.6"},
+            "serverInfo": {"name": "ai-router", "version": "0.9.2"},
         }
     elif method == "ping":
         result = {}

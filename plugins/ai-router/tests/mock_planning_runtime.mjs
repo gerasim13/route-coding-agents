@@ -22,8 +22,21 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+const repositoryContext = planningSpec.inspection?.repository_context || {
+  manifest_digest: 'no-repository-context',
+  sources: [],
+}
+
 function routed(value) {
-  return { ...value, route_status: 'OK', route_error: null }
+  return {
+    ...value,
+    context_receipt: {
+      manifest_digest: repositoryContext.manifest_digest,
+      rule_digests: (repositoryContext.sources || []).map((source) => source.sha256),
+    },
+    route_status: 'OK',
+    route_error: null,
+  }
 }
 
 async function agent(prompt, options = {}) {
@@ -46,6 +59,7 @@ async function agent(prompt, options = {}) {
   if (label.startsWith('architecture:')) {
     architectureCalls += 1
     const routine = planningSpec.initial_planning_tier === 'routine'
+    const amendment = planningSpec.planning_mode === 'amendment'
     const asksQuestion =
       scenario === 'architecture-user-question' ||
       scenario === 'finalizing-technical-question'
@@ -53,18 +67,27 @@ async function agent(prompt, options = {}) {
       status: asksQuestion ? 'AWAITING_USER_DECISION' : 'DRAFT_READY',
       risk_level: routine ? 'routine' : 'strong',
       architecture_envelope: {
-        boundaries: ['mock boundary'],
-        owners: ['mock owner'],
-        data_flow: ['mock flow'],
+        boundaries: amendment
+          ? ['unlisted boundary change must be discarded']
+          : ['mock boundary'],
+        state_owners: ['mock owner'],
+        dependency_directions: ['mock dependency direction'],
         lifecycles: ['mock lifecycle'],
-        contracts: ['mock contract'],
-        feasibility: ['mock proof'],
+        data_flows: ['mock flow'],
+        invariants: [amendment ? 'amended mock invariant' : 'mock invariant'],
+        falsification_oracles: [
+          amendment ? 'amended falsification oracle' : 'mock falsification oracle',
+        ],
+        non_goals: ['mock non-goal'],
         milestones: ['mock milestone'],
       },
       material_questions: asksQuestion
         ? ['Choose whether the internal cache uses a map or an index']
         : [],
       assumptions: [],
+      amended_fields: amendment
+        ? ['invariants', 'falsification_oracles']
+        : [],
       blocker: null,
     })
   }
@@ -111,6 +134,7 @@ async function agent(prompt, options = {}) {
         affected_commands: ['true'],
       }],
       future_milestones: ['Recalibrate before the next milestone'],
+      campaign_complete_after_wave: false,
       final_acceptance_checks: ['Complete regression is green'],
       regression_commands: ['true'],
       material_questions: [],

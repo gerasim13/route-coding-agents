@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
 
-WORKFLOW_PROTOCOL_VERSION = 10
+WORKFLOW_PROTOCOL_VERSION = 11
 
 
 @dataclass(frozen=True)
@@ -296,6 +296,94 @@ def _has_cycle(task_ids: set[str], dependencies: dict[str, list[str]]) -> bool:
     return any(visit(task_id) for task_id in task_ids)
 
 
+def _validate_architecture_contract(
+    value: Any,
+    field: str,
+    errors: list[str],
+) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        errors.append(f"{field} must be an object")
+        return {}
+    if value.get("schema_version") != 1:
+        errors.append(f"{field}.schema_version must be 1")
+    if value.get("status") != "LOCKED":
+        errors.append(f"{field}.status must be LOCKED")
+    version = value.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        errors.append(f"{field}.version must be a positive integer")
+    if not isinstance(value.get("original_objective"), str) or not value[
+        "original_objective"
+    ].strip():
+        errors.append(f"{field}.original_objective must be a non-empty string")
+    risk_level = value.get("risk_level")
+    if risk_level not in COMPLEXITY_LEVELS:
+        errors.append(f"{field}.risk_level must be routine, strong, or frontier")
+    planner_route = value.get("planner_route")
+    if planner_route not in ROUTES:
+        errors.append(f"{field}.planner_route must be a known route")
+    elif risk_level in COMPLEXITY_LEVELS and (
+        ROUTES[planner_route].capability < COMPLEXITY_LEVELS[risk_level]
+    ):
+        errors.append(f"{field}.planner_route is weaker than the contract risk")
+    context_digest = value.get("repository_context_digest")
+    if not isinstance(context_digest, str) or not context_digest:
+        errors.append(f"{field}.repository_context_digest must be non-empty")
+    _string_list(value.get("assumptions", []), f"{field}.assumptions", errors)
+
+    envelope = value.get("architecture_envelope")
+    if not isinstance(envelope, dict):
+        errors.append(f"{field}.architecture_envelope must be an object")
+        envelope = {}
+    envelope_fields = {
+        "boundaries": False,
+        "state_owners": False,
+        "dependency_directions": False,
+        "lifecycles": False,
+        "data_flows": False,
+        "invariants": True,
+        "falsification_oracles": True,
+        "non_goals": False,
+        "milestones": False,
+    }
+    unknown_envelope_fields = set(envelope).difference(envelope_fields)
+    if unknown_envelope_fields:
+        errors.append(
+            f"{field}.architecture_envelope contains unknown fields: "
+            f"{', '.join(sorted(unknown_envelope_fields))}"
+        )
+    for name, required in envelope_fields.items():
+        _string_list(
+            envelope.get(name, []),
+            f"{field}.architecture_envelope.{name}",
+            errors,
+            allow_empty=not required,
+        )
+
+    grill = value.get("grill")
+    if not isinstance(grill, dict):
+        errors.append(f"{field}.grill must be an object")
+        grill = {}
+    expected_verdict = "SKIPPED" if risk_level == "routine" else "PASS"
+    if grill.get("verdict") != expected_verdict:
+        errors.append(f"{field}.grill.verdict must be {expected_verdict}")
+    routes = _string_list(grill.get("routes", []), f"{field}.grill.routes", errors)
+    roles = _string_list(grill.get("roles", []), f"{field}.grill.roles", errors)
+    _validate_route_ladder(routes, f"{field}.grill.routes", errors)
+    if len(routes) != len(roles):
+        errors.append(f"{field}.grill.roles must contain one role per route")
+    rounds = grill.get("rounds")
+    if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
+        errors.append(f"{field}.grill.rounds must be a non-negative integer")
+    elif risk_level == "routine" and rounds != 0:
+        errors.append(f"{field}.grill.rounds must be 0 for routine contracts")
+    elif risk_level in {"strong", "frontier"} and rounds < 1:
+        errors.append(f"{field}.grill.rounds must be positive for grilled contracts")
+    evidence = grill.get("evidence")
+    if not isinstance(evidence, list):
+        errors.append(f"{field}.grill.evidence must be an array")
+    return value
+
+
 def validate_plan(plan: Any, *, check_directory: bool = True) -> dict[str, Any]:
     errors: list[str] = []
     if not isinstance(plan, dict):
@@ -335,6 +423,77 @@ def validate_plan(plan: Any, *, check_directory: bool = True) -> dict[str, Any]:
         errors.append("planning.discovery_performed must be boolean")
     assumptions = _string_list(planning.get("assumptions", []), "planning.assumptions", errors)
     del assumptions
+    campaign_fields = {
+        "campaign_mode",
+        "workflow_protocol_version",
+        "architecture_contract",
+        "campaign_complete_after_wave",
+        "wave_index",
+        "original_objective",
+        "future_milestones",
+    }
+    campaign_plan = (
+        planning.get("workflow_protocol_version") == WORKFLOW_PROTOCOL_VERSION
+        or bool(campaign_fields.intersection(planning))
+    )
+    if campaign_plan:
+        campaign_mode = planning.get("campaign_mode")
+        if campaign_mode not in {"architecture", "wave", "amendment"}:
+            errors.append(
+                "planning.campaign_mode must be architecture, wave, or amendment"
+            )
+        if planning.get("workflow_protocol_version") != WORKFLOW_PROTOCOL_VERSION:
+            errors.append(
+                f"planning.workflow_protocol_version must be {WORKFLOW_PROTOCOL_VERSION}"
+            )
+        architecture_contract = _validate_architecture_contract(
+            planning.get("architecture_contract"),
+            "planning.architecture_contract",
+            errors,
+        )
+        architecture_envelope = planning.get("architecture_envelope")
+        if architecture_envelope != architecture_contract.get(
+            "architecture_envelope"
+        ):
+            errors.append(
+                "planning.architecture_envelope must exactly match the locked contract"
+            )
+        wave_index = planning.get("wave_index")
+        if (
+            not isinstance(wave_index, int)
+            or isinstance(wave_index, bool)
+            or wave_index < 1
+        ):
+            errors.append("planning.wave_index must be a positive integer")
+        campaign_complete = planning.get("campaign_complete_after_wave")
+        if not isinstance(campaign_complete, bool):
+            errors.append("planning.campaign_complete_after_wave must be boolean")
+        future_milestones = _string_list(
+            planning.get("future_milestones", []),
+            "planning.future_milestones",
+            errors,
+        )
+        if campaign_complete is True and future_milestones:
+            errors.append(
+                "planning.future_milestones must be empty when the campaign completes"
+            )
+        if campaign_complete is False and not future_milestones:
+            errors.append(
+                "planning.future_milestones must name later work for an intermediate wave"
+            )
+        original_objective = planning.get("original_objective")
+        if (
+            not isinstance(original_objective, str)
+            or not original_objective.strip()
+        ):
+            errors.append("planning.original_objective must be a non-empty string")
+        elif (
+            architecture_contract.get("original_objective")
+            != original_objective
+        ):
+            errors.append(
+                "planning.original_objective must match the locked contract"
+            )
     grill = planning.get("grill")
     if not isinstance(grill, dict):
         errors.append("planning.grill must be an object")
@@ -430,6 +589,8 @@ def validate_plan(plan: Any, *, check_directory: bool = True) -> dict[str, Any]:
     if not isinstance(tasks, list) or not tasks:
         errors.append("tasks must be a non-empty list")
         tasks = []
+    elif campaign_plan and len(tasks) > 2:
+        errors.append("persistent campaign waves must contain at most two tasks")
 
     task_ids: set[str] = set()
     dependencies: dict[str, list[str]] = {}
@@ -832,6 +993,10 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
     normalized["workflow_protocol_version"] = WORKFLOW_PROTOCOL_VERSION
     normalized.setdefault("planning_cycle", 1)
     normalized.setdefault("planning_pass", 1)
+    normalized.setdefault("planning_mode", "architecture")
+    normalized.setdefault("wave_index", 0)
+    normalized.setdefault("architecture_contract", None)
+    normalized.setdefault("calibration_evidence", None)
     normalized.setdefault("max_planning_passes", 2)
     normalized.setdefault("decision_policy", "ask_once_for_user_authority")
     if (
@@ -856,6 +1021,35 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         "decision_policy"
     ] not in {"ask_once_for_user_authority", "finalize_with_assumptions"}:
         errors.append("decision_policy is invalid")
+    planning_mode = normalized["planning_mode"]
+    if planning_mode not in {"architecture", "wave", "amendment"}:
+        errors.append("planning_mode must be architecture, wave, or amendment")
+    architecture_contract = normalized["architecture_contract"]
+    if planning_mode in {"wave", "amendment"} and not isinstance(
+        architecture_contract,
+        dict,
+    ):
+        errors.append(f"{planning_mode} planning requires an ArchitectureContract")
+    if planning_mode == "wave" and isinstance(architecture_contract, dict):
+        if architecture_contract.get("status") != "LOCKED":
+            errors.append("wave planning requires a locked ArchitectureContract")
+    if planning_mode == "amendment" and isinstance(architecture_contract, dict):
+        if architecture_contract.get("status") != "AMENDMENT_REQUIRED":
+            errors.append(
+                "amendment planning requires an ArchitectureContract marked "
+                "AMENDMENT_REQUIRED"
+            )
+        contradiction = architecture_contract.get("contradiction")
+        if not isinstance(contradiction, dict) or not contradiction:
+            errors.append(
+                "amendment planning requires concrete named-invariant contradiction evidence"
+            )
+    if (
+        not isinstance(normalized["wave_index"], int)
+        or isinstance(normalized["wave_index"], bool)
+        or normalized["wave_index"] < 0
+    ):
+        errors.append("wave_index must be a non-negative integer")
     session_id = normalized.get("session_id")
     if not isinstance(session_id, str) or not re.fullmatch(r"[a-f0-9]{32}", session_id):
         errors.append("session_id must be a 32-character lowercase hex id")
@@ -938,6 +1132,13 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         objective if isinstance(objective, str) else "",
         inspection,
     )
+    if planning_mode == "wave" and isinstance(architecture_contract, dict):
+        contract_tier = architecture_contract.get("risk_level")
+        if contract_tier in COMPLEXITY_LEVELS:
+            initial_tier = contract_tier
+        tier_signals = [
+            "reusing a persistent locked ArchitectureContract; macro drafting and grill are skipped"
+        ]
     normalized["initial_planning_tier"] = initial_tier
     normalized["tier_signals"] = tier_signals
 
@@ -1045,7 +1246,7 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         "external_node_timeout_seconds": (
             planning_timeout if isinstance(planning_timeout, int) else 180
         ),
-        "macro_rounds": 2,
+        "macro_rounds": 0 if planning_mode == "wave" else 2,
         "tactical_corrections": 1,
         "provider_failovers_per_node": 2,
     }
@@ -1064,19 +1265,33 @@ def compile_planning_workflow(request: dict[str, Any], template_path: Path) -> d
     compilation_id = uuid.uuid4().hex
     round_number = int(request.get("round", 1))
     workflow_id = f"planning-{request['session_id'][:8]}-r{round_number}"
+    planning_mode = request["planning_mode"]
+    if planning_mode == "wave":
+        phases = [
+            {"title": "Discover", "detail": "Collect only new evidence needed for the nearest dependency boundary"},
+            {"title": "Near-wave plan", "detail": "Reuse the locked architecture and detail only the next one or two executable tasks"},
+            {"title": "Critique", "detail": "Independently verify immediate executability, routing, checks, context, and cost"},
+        ]
+    else:
+        architecture_detail = (
+            "Amend only the named contract clauses contradicted by execution evidence"
+            if planning_mode == "amendment"
+            else "Establish the smallest sufficient architecture contract and its named invariants"
+        )
+        phases = [
+            {"title": "Discover", "detail": "Run only bounded evidence collection for potential macro blockers"},
+            {"title": "Architecture", "detail": architecture_detail},
+            {"title": "Architecture grill", "detail": "Try to falsify only material macro contracts without tactical detail"},
+            {"title": "Near-wave plan", "detail": "Detail only the next one or two executable tasks"},
+            {"title": "Critique", "detail": "Independently verify immediate executability, routing, checks, context, and cost"},
+        ]
     workflow_meta = {
         "name": workflow_id,
         "description": (
-            "Visible bounded macro architecture and near-wave RoutePlan "
+            f"Visible {planning_mode} ArchitectureContract and rolling-wave RoutePlan "
             f"workflow: {request['objective']}"
         ),
-        "phases": [
-            {"title": "Discover", "detail": "Run only the bounded read-only discovery that local inspection could not answer"},
-            {"title": "Architecture", "detail": "Prove macro boundaries, owners, lifecycles, contracts, feasibility, migration, and rollback"},
-            {"title": "Architecture grill", "detail": "Try to break the macro architecture without seeing tactical task detail"},
-            {"title": "Near-wave plan", "detail": "Detail only the next one or two executable tasks"},
-            {"title": "Critique", "detail": "Independently verify immediate executability, routing, checks, and cost"},
-        ],
+        "phases": phases,
     }
     source = template.replace(
         meta_marker,
@@ -1120,6 +1335,8 @@ def compile_planning_workflow(request: dict[str, Any], template_path: Path) -> d
         "planning_routes": request["routes"],
         "protocol_version": WORKFLOW_PROTOCOL_VERSION,
         "planning_pass": request["planning_pass"],
+        "planning_mode": request["planning_mode"],
+        "wave_index": request["wave_index"],
         "decision_policy": request["decision_policy"],
         "instruction": "Launch the native Workflow tool with scriptPath exactly as returned.",
     }
@@ -1144,6 +1361,83 @@ def prepare_plan(plan: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def _validate_repository_context_for_compile(
+    context: Any,
+    field: str,
+    errors: list[str],
+) -> None:
+    if not isinstance(context, dict) or context.get("schema_version") != 1:
+        errors.append(f"{field} is missing or invalid")
+        return
+    sources = context.get("sources")
+    if not isinstance(sources, list):
+        errors.append(f"{field}.sources must be an array")
+        return
+    manifest_sources = []
+    for index, source in enumerate(sources):
+        if not isinstance(source, dict):
+            errors.append(f"{field}.sources[{index}] is invalid")
+            continue
+        absolute_path = source.get("absolute_path")
+        expected_digest = source.get("sha256")
+        if not isinstance(absolute_path, str) or not isinstance(expected_digest, str):
+            errors.append(f"{field}.sources[{index}] has no path or digest")
+            continue
+        path = Path(absolute_path)
+        try:
+            actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            errors.append(f"{field}.sources[{index}] is unavailable: {path}")
+            continue
+        if actual_digest != expected_digest:
+            errors.append(f"{field}.sources[{index}] changed after planning: {path}")
+        manifest_sources.append(
+            {
+                "path": source.get("path"),
+                "scope": source.get("scope"),
+                "precedence": source.get("precedence"),
+                "sha256": expected_digest,
+            }
+        )
+    manifest = {
+        "schema_version": 1,
+        "worktree": context.get("worktree"),
+        "target_paths": context.get("target_paths"),
+        "architecture_contract_digest": context.get(
+            "architecture_contract_digest"
+        ),
+        "sources": manifest_sources,
+    }
+    if _json_digest(manifest) != context.get("manifest_digest"):
+        errors.append(f"{field}.manifest_digest does not match")
+
+
+def _validate_execution_repository_context(plan: dict[str, Any]) -> None:
+    planning = plan.get("planning")
+    protocol = (
+        planning.get("workflow_protocol_version")
+        if isinstance(planning, dict)
+        else None
+    )
+    strict = protocol == WORKFLOW_PROTOCOL_VERSION
+    if not strict and "repository_context" not in plan:
+        return
+    errors: list[str] = []
+    _validate_repository_context_for_compile(
+        plan.get("repository_context"),
+        "repository_context",
+        errors,
+    )
+    for index, task in enumerate(plan.get("tasks") or []):
+        _validate_repository_context_for_compile(
+            task.get("repository_context") if isinstance(task, dict) else None,
+            f"tasks[{index}].repository_context",
+            errors,
+        )
+    if errors:
+        raise PlanValidationError(errors)
+
+
 def compile_workflow(plan_id: str, template_path: Path) -> dict[str, Any]:
     if not re.fullmatch(r"[a-f0-9]{32}", plan_id):
         raise PlanValidationError(["plan_id is invalid"])
@@ -1154,6 +1448,7 @@ def compile_workflow(plan_id: str, template_path: Path) -> dict[str, Any]:
     if payload.get("status") not in {"pending-approval", "compiled"}:
         raise PlanValidationError(["prepared plan is not compilable"])
     plan = validate_plan(payload.get("plan"))
+    _validate_execution_repository_context(plan)
     template = template_path.read_text(encoding="utf-8")
     plan_marker = "/*__AI_ROUTER_PLAN__*/ null"
     meta_marker = "/*__AI_ROUTER_META__*/ null"

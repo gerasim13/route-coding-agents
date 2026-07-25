@@ -1,6 +1,6 @@
 ---
 name: workflow
-description: Execute a precise software task through one registered visible Planning Workflow and one registered visible Execution Workflow with routed models, verification, escalation, and compact-safe enforcement. Use only when the user explicitly invokes /ai-router:workflow.
+description: Execute a precise software task as a durable campaign of short registered Planning and Execution Workflow waves with routed models, a persistent architecture contract, verification, escalation, and compact-safe enforcement. Use only when the user explicitly invokes /ai-router:workflow.
 argument-hint: "<precise software task>"
 disable-model-invocation: true
 ---
@@ -30,6 +30,10 @@ Call `start_session` immediately with the complete task and absolute current
 working directory. Follow `recovery_directive` when resuming. Call
 `inspect_workspace`. If `controller.needs_recompile` is true, replace the
 stale registered graph in the same session; do not ask the user to start over.
+Use the exact `RepositoryContextContract` in the inspection result. Every
+model-backed node must receive its applicable root and nested repository rules,
+return the expected `context_receipt`, and be rejected on a missing or
+mismatched receipt.
 
 ## Launch the registered planning graph
 
@@ -54,6 +58,12 @@ criticizes them. It is bounded to an initial macro draft plus one repair and
 one tactical correction. The workflow deterministically injects
 provider/model/effort and escalation ladders into strict RoutePlan v4.
 
+The first graph locks one persistent `ArchitectureContract`. After each
+successful execution wave, later planning graphs reuse it and skip macro
+drafting and architecture grill. Reopen it only when calibration supplies
+concrete evidence that falsifies one named invariant; amend only the affected
+clauses.
+
 The controller permits at most two complete planning graphs per cycle. If the
 first returns `AWAITING_USER_DECISION`, ask its one consolidated user-authority
 question and compile the final registered planning graph with the complete
@@ -73,12 +83,16 @@ the normal execution confirmation.
 
 The compiled graph owns all workers, checks, low-cost log summarizers,
 diagnosticians, repairs, verifiers, escalation, calibration, and the final
-complete regression gate. Every generation and provider failover is a visible
-node. Never duplicate execution, log reading, discovery, or fallback in the
-main conversation.
+complete regression gate when the campaign is complete. Every generation and
+provider failover is a visible node. Never duplicate execution, log reading,
+discovery, or fallback in the main conversation.
 
-After notification or compact/resume, call `session_status`. Continue only
-through registered workflow scripts until the state is `VERIFIED`,
-`AWAITING_SCOPE_APPROVAL`, or a concrete `BLOCKED`. `BLOCKED` does not disable
-workflow-only enforcement; retry by starting a replacement AI Router session,
-never by invoking a direct worker or `codex exec`.
+After notification or compact/resume, call `session_status`. `WAVE_COMPLETE`
+returns the same session to `CONTRACT_LOCKED`; ordinary “continue” compiles the
+next one-or-two-task planning wave automatically. `WAVE_REPLAN_REQUIRED`
+replans the immediate wave from evidence. `ARCHITECTURE_AMENDMENT_REQUIRED`
+permits one bounded contract amendment. Continue only through registered
+workflow scripts until `VERIFIED`, `AWAITING_SCOPE_APPROVAL`, or a concrete
+`BLOCKED`. `BLOCKED` does not disable workflow-only enforcement; retry by
+starting a replacement AI Router session, never by invoking a direct worker or
+`codex exec`.

@@ -5,33 +5,45 @@ const DELEGATE_TOOL = 'mcp__plugin_ai-router_ai-router__delegate'
 const RECORD_VERDICT_TOOL = 'mcp__plugin_ai-router_ai-router__record_verdict'
 const RUN_CHECK_SUITE_TOOL = 'mcp__plugin_ai-router_ai-router__run_check_suite'
 
+const CONTEXT_RECEIPT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['manifest_digest', 'rule_digests'],
+  properties: {
+    manifest_digest: { type: 'string' },
+    rule_digests: { type: 'array', items: { type: 'string' } },
+  },
+}
+
 const WORKER_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['status', 'summary', 'changed_files', 'checks', 'error'],
+  required: ['status', 'summary', 'changed_files', 'checks', 'error', 'context_receipt'],
   properties: {
     status: { type: 'string', enum: ['COMPLETED', 'FAILED', 'UNAVAILABLE', 'TIMED_OUT', 'BLOCKED'] },
     summary: { type: 'string' },
     changed_files: { type: 'array', items: { type: 'string' } },
     checks: { type: 'array', items: { type: 'string' } },
     error: { type: ['string', 'null'] },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
   },
 }
 
 const VERIFIER_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['verdict', 'summary', 'findings', 'checks', 'failure_packet'],
+  required: ['verdict', 'summary', 'findings', 'checks', 'failure_packet', 'context_receipt'],
   properties: {
     verdict: { type: 'string', enum: ['PASS', 'FAIL', 'BLOCKED'] },
     summary: { type: 'string' },
     findings: { type: 'array', items: { type: 'string' } },
     checks: { type: 'array', items: { type: 'string' } },
     failure_packet: { type: 'string' },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
   },
 }
 
 const REPLAN_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['can_progress', 'revised_objective', 'approach_fingerprint', 'rationale', 'additional_checks', 'blocker'],
+  required: ['can_progress', 'revised_objective', 'approach_fingerprint', 'rationale', 'additional_checks', 'blocker', 'context_receipt'],
   properties: {
     can_progress: { type: 'boolean' },
     revised_objective: { type: 'string' },
@@ -39,6 +51,7 @@ const REPLAN_SCHEMA = {
     rationale: { type: 'string' },
     additional_checks: { type: 'array', items: { type: 'string' } },
     blocker: { type: ['string', 'null'] },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
   },
 }
 
@@ -87,7 +100,7 @@ const DIAGNOSIS_SCHEMA = {
   type: 'object', additionalProperties: false,
   required: [
     'status', 'cause', 'confidence', 'suspected_paths', 'summary',
-    'failure_signature', 'recommended_fix', 'repair_tier', 'scope_status', 'blocker',
+    'failure_signature', 'recommended_fix', 'repair_tier', 'scope_status', 'blocker', 'context_receipt',
   ],
   properties: {
     status: { type: 'string', enum: ['DIAGNOSED', 'BLOCKED'] },
@@ -100,6 +113,7 @@ const DIAGNOSIS_SCHEMA = {
     repair_tier: { type: 'string', enum: ['routine', 'strong', 'frontier'] },
     scope_status: { type: 'string', enum: ['IN_SCOPE', 'OUT_OF_SCOPE'] },
     blocker: { type: ['string', 'null'] },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
   },
 }
 
@@ -107,7 +121,7 @@ const EVIDENCE_SCHEMA = {
   type: 'object', additionalProperties: false,
   required: [
     'status', 'summary', 'failure_signature', 'evidence', 'log_path',
-    'route_status', 'route_error',
+    'route_status', 'route_error', 'context_receipt',
   ],
   properties: {
     status: { type: 'string', enum: ['SUMMARIZED', 'BLOCKED'] },
@@ -120,6 +134,7 @@ const EVIDENCE_SCHEMA = {
       enum: ['OK', 'UNAVAILABLE', 'TIMED_OUT', 'MALFORMED'],
     },
     route_error: { type: ['string', 'null'] },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
   },
 }
 
@@ -127,10 +142,21 @@ const CALIBRATION_SCHEMA = {
   type: 'object', additionalProperties: false,
   required: [
     'verdict', 'summary', 'findings', 'task_updates',
-    'material_question', 'requested_paths',
+    'material_question', 'requested_paths', 'contradicted_invariant',
+    'evidence', 'context_receipt',
   ],
   properties: {
-    verdict: { type: 'string', enum: ['ALIGNED', 'REPLAN', 'SCOPE_CHANGE', 'BLOCKED'] },
+    verdict: {
+      type: 'string',
+      enum: [
+        'CONTINUE',
+        'IMPLEMENTATION_BUG',
+        'TASK_ADJUSTMENT',
+        'SCOPE_AMENDMENT',
+        'ARCHITECTURE_CONTRADICTION',
+        'EXTERNAL_BLOCKER',
+      ],
+    },
     summary: { type: 'string' },
     findings: { type: 'array', items: { type: 'string' } },
     task_updates: {
@@ -148,6 +174,9 @@ const CALIBRATION_SCHEMA = {
     },
     material_question: { type: ['string', 'null'] },
     requested_paths: { type: 'array', items: { type: 'string' } },
+    contradicted_invariant: { type: ['string', 'null'] },
+    evidence: { type: 'array', items: { type: 'string' } },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
   },
 }
 
@@ -205,6 +234,49 @@ function providerGroup(route) {
   return 'openrouter'
 }
 
+function repositoryContextForTask(task) {
+  return task?.repository_context || PLAN.repository_context || {
+    schema_version: 1,
+    manifest_digest: 'no-repository-context',
+    sources: [],
+    rules_absent: true,
+  }
+}
+
+function expectedContextReceipt(context) {
+  return {
+    manifest_digest: context.manifest_digest,
+    rule_digests: (context.sources || []).map((source) => source.sha256),
+  }
+}
+
+function repositoryContextBlock(context) {
+  const rules = (context.sources || []).map((source) => [
+    `RULE ${source.path}`,
+    `scope=${source.scope} precedence=${source.precedence} sha256=${source.sha256}`,
+    source.content,
+  ].join('\n')).join('\n\n')
+  return [
+    'MANDATORY REPOSITORY CONTEXT CONTRACT:',
+    `manifest_digest=${context.manifest_digest}`,
+    rules || 'No repository instruction files apply to this scope.',
+    'Apply these exact rules before inspecting, editing, diagnosing, or verifying. More specific subtree rules take precedence for their scope.',
+    `EXPECTED CONTEXT RECEIPT:\n${JSON.stringify(expectedContextReceipt(context))}`,
+    'Return that exact context_receipt. A missing or mismatched receipt invalidates the generation.',
+  ].join('\n\n')
+}
+
+function withRepositoryContext(prompt, context) {
+  return `${repositoryContextBlock(context)}\n\n${prompt}`
+}
+
+function hasValidContextReceipt(result, context) {
+  const expected = expectedContextReceipt(context)
+  return result?.context_receipt?.manifest_digest === expected.manifest_digest &&
+    JSON.stringify(result?.context_receipt?.rule_digests || []) ===
+      JSON.stringify(expected.rule_digests)
+}
+
 function routeSeed(value) {
   return [...value].reduce(
     (total, character) => (total + character.charCodeAt(0)) % 65536,
@@ -235,7 +307,14 @@ function statusFromRouter(status) {
   return 'FAILED'
 }
 
-function delegationArgs(route, role, taskId, profile, prompt) {
+function delegationArgs(
+  route,
+  role,
+  taskId,
+  profile,
+  prompt,
+  context = repositoryContextForTask(null),
+) {
   const value = {
     workflow_id: PLAN.workflow_id,
     task_id: taskId,
@@ -243,7 +322,7 @@ function delegationArgs(route, role, taskId, profile, prompt) {
     route,
     profile,
     working_directory: PLAN.working_directory,
-    prompt,
+    prompt: withRepositoryContext(prompt, context),
     timeout_seconds: profile === 'build' ? 1800 : 600,
   }
   if (route === 'kimi-k3') value.budget_usd = PLAN.approval.max_api_budget_usd
@@ -251,7 +330,14 @@ function delegationArgs(route, role, taskId, profile, prompt) {
 }
 
 async function runExternalWorker(route, role, task, prompt, label, profile) {
-  const args = delegationArgs(route, role, task.id, profile, prompt)
+  const args = delegationArgs(
+    route,
+    role,
+    task.id,
+    profile,
+    prompt,
+    repositoryContextForTask(task),
+  )
   const wrapperPrompt = [
     'You are a transparent one-generation AI Router wrapper.',
     'Do not inspect the repository and do not solve the coding task yourself.',
@@ -274,7 +360,10 @@ async function runExternalWorker(route, role, task, prompt, label, profile) {
 
 async function runNativeWorker(route, role, task, prompt, label) {
   return agent(
-    `${prompt}\n\nYou are the native Claude ${role} for this visible workflow node. Work only in ${PLAN.working_directory}. Do not commit, push, merge, rebase, reset, clean, stash, or publish. Return the requested structured report.`,
+    withRepositoryContext(
+      `${prompt}\n\nYou are the native Claude ${role} for this visible workflow node. Work only in ${PLAN.working_directory}. Do not commit, push, merge, rebase, reset, clean, stash, or publish. Return the requested structured report.`,
+      repositoryContextForTask(task),
+    ),
     withNativeEffort(route, {
       label,
       phase: rolePhase(role),
@@ -438,7 +527,14 @@ async function runExternalVerifier(route, task, workerRoute, workerResult, attem
     'PASS only with evidence. On FAIL, failure_packet must contain the exact error, relevant diff scope, failed approach, and what a stronger worker should change.',
   ].join('\n\n')
   const args = {
-    ...delegationArgs(route, role, taskId, 'verify', verifierPrompt),
+    ...delegationArgs(
+      route,
+      role,
+      taskId,
+      'verify',
+      verifierPrompt,
+      repositoryContextForTask(task),
+    ),
     record_verdict_from_output: true,
   }
   const wrapperPrompt = [
@@ -477,7 +573,10 @@ async function runNativeVerifier(route, task, workerRoute, workerResult, attempt
     'PASS only with evidence. On FAIL, failure_packet must include exact errors, diff scope, failed approach, and instructions for a stronger worker.',
     `Call ${RECORD_VERDICT_TOOL} after deciding. Call it exactly once with workflow_id=${PLAN.workflow_id}, task_id=${taskId}, route=${route}, the lowercase verdict, and concise evidence. This recorder does not call a model; preserve your verdict if recording fails.`,
   ].join('\n\n')
-  return agent(prompt, withNativeEffort(route, {
+  return agent(withRepositoryContext(
+    prompt,
+    repositoryContextForTask(task),
+  ), withNativeEffort(route, {
     label: `${role}:${taskId}:${route}:a${attempt}`,
     phase: rolePhase(role),
     schema: VERIFIER_SCHEMA,
@@ -514,6 +613,7 @@ async function runEvidenceSummarizer(task, failureEvidence, attempt) {
         `${task.id}-evidence-${attempt}-${index + 1}`.slice(0, 64),
         'review',
         prompt,
+        repositoryContextForTask(task),
       ),
       timeout_seconds: 300,
     }
@@ -535,7 +635,11 @@ async function runEvidenceSummarizer(task, failureEvidence, attempt) {
       maxTurns: 4,
     })
     attempts.push({ route, result })
-    if (result?.route_status === 'OK' && result?.status === 'SUMMARIZED') {
+    if (
+      result?.route_status === 'OK' &&
+      result?.status === 'SUMMARIZED' &&
+      hasValidContextReceipt(result, repositoryContextForTask(task))
+    ) {
       return { route, result, attempts }
     }
   }
@@ -558,7 +662,14 @@ async function runExternalDiagnosis(route, task, failureEvidence, attempt) {
     'Choose repair_tier by the diagnosed repair itself: routine for precise mechanical work, strong for substantial work, frontier for ambiguity or contract/architecture risk.',
     'Return exactly one JSON object matching: status, cause, confidence, suspected_paths, summary, failure_signature, recommended_fix, repair_tier, scope_status, blocker.',
   ].join('\n\n')
-  const args = delegationArgs(route, 'diagnostician', task.id, 'review', prompt)
+  const args = delegationArgs(
+    route,
+    'diagnostician',
+    task.id,
+    'review',
+    prompt,
+    repositoryContextForTask(task),
+  )
   const wrapperPrompt = [
     'You are a transparent one-generation AI Router diagnosis wrapper.',
     `Call ${DELEGATE_TOOL} EXACTLY ONCE with the JSON below.`,
@@ -588,7 +699,10 @@ async function runNativeDiagnosis(route, task, failureEvidence, attempt) {
     'Use OUT_OF_SCOPE only when the required fix needs paths outside allowed_paths.',
     'Choose repair_tier from the diagnosed repair complexity. Return the requested structured diagnosis.',
   ].join('\n\n')
-  return agent(prompt, withNativeEffort(route, {
+  return agent(withRepositoryContext(
+    prompt,
+    repositoryContextForTask(task),
+  ), withNativeEffort(route, {
     label: `diagnose:${task.id}:${route}:a${attempt}`,
     phase: 'Escalate',
     schema: DIAGNOSIS_SCHEMA,
@@ -606,7 +720,10 @@ async function runDiagnosis(task, failureEvidence, attempt) {
       ? await runNativeDiagnosis(route, task, failureEvidence, index + 1)
       : await runExternalDiagnosis(route, task, failureEvidence, index + 1)
     results.push({ route, result })
-    if (result?.status === 'DIAGNOSED') return { route, result, attempts: results }
+    if (
+      result?.status === 'DIAGNOSED' &&
+      hasValidContextReceipt(result, repositoryContextForTask(task))
+    ) return { route, result, attempts: results }
   }
   return {
     route: task.diagnosis_routes[task.diagnosis_routes.length - 1],
@@ -658,7 +775,14 @@ async function runExternalReplanner(route, task, evidence, cycle) {
     'Return exactly one JSON object: can_progress, revised_objective, approach_fingerprint, rationale, additional_checks, blocker.',
     'Set can_progress=false only for a real external blocker or when no distinct evidence-based approach exists.',
   ].join('\n\n')
-  const args = delegationArgs(route, 'frontier-replanner', task.id, 'review', prompt)
+  const args = delegationArgs(
+    route,
+    'frontier-replanner',
+    task.id,
+    'review',
+    prompt,
+    repositoryContextForTask(task),
+  )
   const wrapperPrompt = [
     'You are a transparent one-generation AI Router frontier-replanner wrapper.',
     `Call ${DELEGATE_TOOL} EXACTLY ONCE with the JSON below. It is your only available action tool.`,
@@ -685,7 +809,10 @@ async function runNativeReplanner(route, task, evidence, cycle) {
     'Inspect read-only. Find a materially different approach. Do not edit files.',
     'Set can_progress=false only for a real external blocker or when no distinct evidence-based approach exists.',
   ].join('\n\n')
-  return agent(prompt, withNativeEffort(route, {
+  return agent(withRepositoryContext(
+    prompt,
+    repositoryContextForTask(task),
+  ), withNativeEffort(route, {
     label: `replan:${task.id}:${route}:c${cycle}`,
     phase: 'Escalate', schema: REPLAN_SCHEMA, model: nativeModel(route),
     agentType: 'ai-router:reviewer-readonly',
@@ -693,12 +820,35 @@ async function runNativeReplanner(route, task, evidence, cycle) {
 }
 
 async function runReplanner(route, task, evidence, cycle) {
-  return isNative(route)
+  const result = await (isNative(route)
     ? runNativeReplanner(route, task, evidence, cycle)
-    : runExternalReplanner(route, task, evidence, cycle)
+    : runExternalReplanner(route, task, evidence, cycle))
+  if (hasValidContextReceipt(result, repositoryContextForTask(task))) return result
+  return {
+    can_progress: false,
+    revised_objective: '',
+    approach_fingerprint: '',
+    rationale: 'repository context receipt is missing or mismatched',
+    additional_checks: [],
+    blocker: 'repository context receipt is missing or mismatched',
+    context_receipt: result?.context_receipt || {
+      manifest_digest: '',
+      rule_digests: [],
+    },
+  }
 }
 
 async function evaluateWorker(task, workerRoute, worker, attempt) {
+  if (!hasValidContextReceipt(worker, repositoryContextForTask(task))) {
+    return {
+      passed: false,
+      failure: {
+        stage: 'repository-context',
+        error: 'worker context receipt is missing or mismatched',
+        worker,
+      },
+    }
+  }
   const passedChecks = new Map()
   const targeted = await runCheckLevel(task, 'targeted', attempt * 100, passedChecks)
   const targetedFailure = firstNonGreen(targeted)
@@ -739,7 +889,11 @@ async function evaluateWorker(task, workerRoute, worker, attempt) {
     { ...worker, checks: checkEvidence },
     attempt,
   )
-  if (!verifier || verifier.verdict !== 'PASS') {
+  if (
+    !verifier ||
+    verifier.verdict !== 'PASS' ||
+    !hasValidContextReceipt(verifier, repositoryContextForTask(task))
+  ) {
     return {
       passed: false,
       failure: {
@@ -915,18 +1069,27 @@ async function runExternalCalibration(route, completedIds, remainingTasks, taskR
   const prompt = [
     'Act as an independent read-only execution calibrator after one dependency wave.',
     `Approved objective: ${PLAN.objective}`,
-    `Architecture envelope: ${JSON.stringify(PLAN.planning.architecture_envelope || {})}`,
+    `Locked ArchitectureContract: ${JSON.stringify(PLAN.planning.architecture_contract || PLAN.planning.architecture_envelope || {})}`,
     `Completed task ids: ${completedIds.join(', ')}`,
     `Completed results: ${JSON.stringify(taskResults)}`,
     `Remaining approved tasks: ${JSON.stringify(remainingTasks)}`,
     priorEvidence.length ? `Earlier calibration evidence: ${JSON.stringify(priorEvidence)}` : '',
     'Compare current repository evidence with the approved architecture, scope, completed wave, and next dependency wave.',
-    'Use ALIGNED when the plan remains sound. Use REPLAN for in-scope drift that requires revised objectives or checks.',
-    'Use SCOPE_CHANGE only when required paths or product/public/persistence behavior exceed approved scope.',
-    'Use BLOCKED only for an exact external blocker. Do not ignore any observed failure as pre-existing.',
+    'Use CONTINUE when all named invariants hold and the next rolling wave may be selected.',
+    'Use IMPLEMENTATION_BUG for a concrete defect in the completed wave and TASK_ADJUSTMENT for a bounded change to the nearest task.',
+    'Use SCOPE_AMENDMENT only when required paths or approved behavior exceed scope.',
+    'Use ARCHITECTURE_CONTRADICTION only with one exact named invariant and concrete repository evidence that falsifies it.',
+    'Use EXTERNAL_BLOCKER only for an exact unavailable authority or dependency. Provider failure is not an architecture finding.',
     'Return concise findings and proposed task_updates, but do not edit or run tests.',
   ].filter(Boolean).join('\n\n')
-  const args = delegationArgs(route, 'calibrator', `calibration-wave-${wave}`, 'verify', prompt)
+  const args = delegationArgs(
+    route,
+    'calibrator',
+    `calibration-wave-${wave}`,
+    'verify',
+    prompt,
+    repositoryContextForTask(null),
+  )
   const wrapperPrompt = [
     'You are a transparent one-generation AI Router calibration wrapper.',
     `Call ${DELEGATE_TOOL} EXACTLY ONCE with the JSON below.`,
@@ -950,16 +1113,20 @@ async function runNativeCalibration(route, completedIds, remainingTasks, taskRes
     'Act as an independent read-only execution calibrator after one dependency wave.',
     `Working directory: ${PLAN.working_directory}`,
     `Approved objective: ${PLAN.objective}`,
-    `Architecture envelope: ${JSON.stringify(PLAN.planning.architecture_envelope || {})}`,
+    `Locked ArchitectureContract: ${JSON.stringify(PLAN.planning.architecture_contract || PLAN.planning.architecture_envelope || {})}`,
     `Completed task ids: ${completedIds.join(', ')}`,
     `Completed results: ${JSON.stringify(taskResults)}`,
     `Remaining approved tasks: ${JSON.stringify(remainingTasks)}`,
     priorEvidence.length ? `Earlier calibration evidence: ${JSON.stringify(priorEvidence)}` : '',
     'Inspect the current repository and compare it with the approved architecture, scope, completed wave, and next dependency wave.',
-    'Do not edit or run the planned tests. ALIGNED means the plan remains sound; REPLAN means in-scope drift; SCOPE_CHANGE means new approval is required.',
+    'Do not edit or run the planned tests. Return CONTINUE, IMPLEMENTATION_BUG, TASK_ADJUSTMENT, SCOPE_AMENDMENT, ARCHITECTURE_CONTRADICTION, or EXTERNAL_BLOCKER.',
+    'ARCHITECTURE_CONTRADICTION requires one exact named invariant and concrete falsifying evidence.',
     'Every observed failure remains active work regardless of provenance.',
   ].filter(Boolean).join('\n\n')
-  return agent(prompt, withNativeEffort(route, {
+  return agent(withRepositoryContext(
+    prompt,
+    repositoryContextForTask(null),
+  ), withNativeEffort(route, {
     label: `calibrate:wave-${wave}:${route}`,
     phase: 'Calibrate',
     schema: CALIBRATION_SCHEMA,
@@ -970,9 +1137,12 @@ async function runNativeCalibration(route, completedIds, remainingTasks, taskRes
 }
 
 async function runCalibrationRoute(route, completedIds, remainingTasks, taskResults, wave, priorEvidence = []) {
-  return isNative(route)
+  const result = await (isNative(route)
     ? runNativeCalibration(route, completedIds, remainingTasks, taskResults, wave, priorEvidence)
-    : runExternalCalibration(route, completedIds, remainingTasks, taskResults, wave, priorEvidence)
+    : runExternalCalibration(route, completedIds, remainingTasks, taskResults, wave, priorEvidence))
+  return hasValidContextReceipt(result, repositoryContextForTask(null))
+    ? result
+    : null
 }
 
 function chooseCalibrationRoute(taskResults) {
@@ -1002,12 +1172,14 @@ async function calibrateWave(completedIds, pending, taskResults, wave) {
     taskResults,
     wave,
   )
-  if (strong?.verdict === 'ALIGNED') return { terminal: null, calibration: { strongRoute, strong } }
-  if (strong?.verdict === 'SCOPE_CHANGE') {
+  if (strong?.verdict === 'CONTINUE') {
+    return { terminal: null, calibration: { strongRoute, strong } }
+  }
+  if (strong?.verdict === 'SCOPE_AMENDMENT') {
     return {
       terminal: {
         status: 'AWAITING_SCOPE_APPROVAL',
-        blocker: strong.material_question || 'calibration found a required scope change',
+        blocker: strong.material_question || 'calibration found a required scope amendment',
         requested_paths: strong.requested_paths,
         calibration: { strongRoute, strong },
       },
@@ -1026,34 +1198,90 @@ async function calibrateWave(completedIds, pending, taskResults, wave) {
       [{ route: strongRoute, result: strong }],
     ),
   ))
-  const scopeFinding = frontier.find((result) => result?.verdict === 'SCOPE_CHANGE')
+  const calibration = { strongRoute, strong, frontierRoutes, frontier }
+  const reports = [strong, ...frontier].filter(Boolean)
+  const scopeFinding = reports.find(
+    (result) => result?.verdict === 'SCOPE_AMENDMENT',
+  )
   if (scopeFinding) {
     return {
       terminal: {
         status: 'AWAITING_SCOPE_APPROVAL',
-        blocker: scopeFinding.material_question || 'frontier calibration confirmed a required scope change',
+        blocker: scopeFinding.material_question || 'calibration confirmed a required scope amendment',
         requested_paths: scopeFinding.requested_paths,
-        calibration: { strongRoute, strong, frontierRoutes, frontier },
+        calibration,
       },
-      calibration: { strongRoute, strong, frontierRoutes, frontier },
+      calibration,
     }
   }
-  if (frontier.every((result) => result?.verdict === 'ALIGNED')) {
+
+  const contradictions = reports.filter(
+    (result) =>
+      result?.verdict === 'ARCHITECTURE_CONTRADICTION' &&
+      result?.contradicted_invariant,
+  )
+  const confirmedContradiction = contradictions.find((candidate) =>
+    contradictions.filter(
+      (other) => other.contradicted_invariant === candidate.contradicted_invariant,
+    ).length >= 2
+  )
+  if (confirmedContradiction) {
     return {
-      terminal: null,
-      calibration: { strongRoute, strong, frontierRoutes, frontier, resolution: 'frontier-overruled-strong-drift' },
+      terminal: {
+        status: 'ARCHITECTURE_AMENDMENT_REQUIRED',
+        blocker: `execution evidence contradicted architecture invariant: ${confirmedContradiction.contradicted_invariant}`,
+        architecture_contradiction: {
+          invariant: confirmedContradiction.contradicted_invariant,
+          evidence: contradictions.flatMap((result) => result.evidence || []),
+          reports: contradictions,
+        },
+        calibration,
+      },
+      calibration,
     }
   }
-  if (!remainingTasks.length) {
+
+  if (frontier.every((result) => result?.verdict === 'CONTINUE')) {
     return {
       terminal: null,
-      calibration: { strongRoute, strong, frontierRoutes, frontier, resolution: 'final-gate-must-resolve-drift' },
+      calibration: {
+        ...calibration,
+        resolution: 'independent-frontier-calibration-overruled-unconfirmed-drift',
+      },
+    }
+  }
+
+  if (
+    reports.length &&
+    reports.every((result) => result?.verdict === 'EXTERNAL_BLOCKER')
+  ) {
+    return {
+      terminal: {
+        status: 'BLOCKED',
+        blocker: reports.map(
+          (result) => result.material_question || result.summary,
+        ).join(' | '),
+        calibration,
+      },
+      calibration,
     }
   }
 
   const evidence = [{ route: strongRoute, result: strong }, ...frontierRoutes.map(
     (route, index) => ({ route, result: frontier[index] }),
   )]
+  if (!remainingTasks.length) {
+    return {
+      terminal: {
+        status: 'WAVE_REPLAN_REQUIRED',
+        blocker: 'calibration found a concrete implementation or nearest-task adjustment',
+        calibration,
+        evidence,
+      },
+      calibration,
+    }
+  }
+
   const replans = await parallel(remainingTasks.map((task, index) => () =>
     runReplanner(frontierRoutes[index % frontierRoutes.length], task, evidence, wave),
   ))
@@ -1066,9 +1294,9 @@ async function calibrateWave(completedIds, pending, taskResults, wave) {
           status: 'BLOCKED',
           task_id: task.id,
           blocker: replan?.blocker || 'frontier recalibration found no distinct in-scope next approach',
-          calibration: { strongRoute, strong, frontierRoutes, frontier, replans },
+          calibration: { ...calibration, replans },
         },
-        calibration: { strongRoute, strong, frontierRoutes, frontier, replans },
+        calibration: { ...calibration, replans },
       }
     }
     const updated = {
@@ -1083,7 +1311,7 @@ async function calibrateWave(completedIds, pending, taskResults, wave) {
   }
   return {
     terminal: null,
-    calibration: { strongRoute, strong, frontierRoutes, frontier, replans, resolution: 'remaining-wave-replanned' },
+    calibration: { ...calibration, replans, resolution: 'remaining-wave-replanned' },
   }
 }
 
@@ -1157,6 +1385,7 @@ async function runFinalGate(taskResults) {
     verifier_routes: PLAN.final_gate.verifier_routes,
     diagnosis_routes: PLAN.final_gate.diagnosis_routes,
     test_intent_verifier_routes: PLAN.final_gate.verifier_routes.filter((route) => routeCapability(route) >= 2),
+    repository_context: PLAN.repository_context,
     test_plan: {
       targeted: [],
       affected: [],
@@ -1298,6 +1527,19 @@ if (blockedTasks.length) {
     tasks: taskResults,
     calibrations: graph.calibrations,
     blocked: blockedTasks,
+  }
+}
+
+if (PLAN.planning.campaign_complete_after_wave === false) {
+  return {
+    status: 'WAVE_COMPLETE',
+    workflow_id: PLAN.workflow_id,
+    tasks: taskResults,
+    calibrations: graph.calibrations,
+    calibration: graph.calibrations[graph.calibrations.length - 1] || null,
+    architecture_contract_digest:
+      PLAN.planning.architecture_contract?.contract_digest || null,
+    next_milestones: PLAN.planning.future_milestones || [],
   }
 }
 

@@ -3,9 +3,11 @@ export const meta = /*__AI_ROUTER_PLANNING_META__*/ null
 const SPEC = /*__AI_ROUTER_PLANNING_SPEC__*/ null
 const DELEGATE_TOOL = 'mcp__plugin_ai-router_ai-router__delegate'
 const TIER_LEVEL = { routine: 1, strong: 2, frontier: 3 }
-const MAX_MACRO_ROUNDS = SPEC.planning_limits?.macro_rounds || 2
-const MAX_TACTICAL_CORRECTIONS = SPEC.planning_limits?.tactical_corrections || 1
-const MAX_PROVIDER_ATTEMPTS = (SPEC.planning_limits?.provider_failovers_per_node || 2) + 1
+const PLANNING_MODE = SPEC.planning_mode || 'architecture'
+const REUSE_ARCHITECTURE = PLANNING_MODE === 'wave'
+const MAX_MACRO_ROUNDS = SPEC.planning_limits?.macro_rounds ?? 2
+const MAX_TACTICAL_CORRECTIONS = SPEC.planning_limits?.tactical_corrections ?? 1
+const MAX_PROVIDER_ATTEMPTS = (SPEC.planning_limits?.provider_failovers_per_node ?? 2) + 1
 const EXTERNAL_NODE_TIMEOUT_SECONDS = Math.min(
   SPEC.planning_limits?.external_node_timeout_seconds || 180,
   300,
@@ -25,19 +27,57 @@ const ROUTE_FIELDS = {
   route_error: { type: ['string', 'null'] },
 }
 
+const CONTEXT_RECEIPT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['manifest_digest', 'rule_digests'],
+  properties: {
+    manifest_digest: { type: 'string' },
+    rule_digests: { type: 'array', items: { type: 'string' } },
+  },
+}
+
 const DISCOVERY_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: [
     'summary', 'evidence', 'uncertainties', 'material_questions',
-    'route_status', 'route_error',
+    'route_status', 'route_error', 'context_receipt',
   ],
   properties: {
     summary: { type: 'string' },
     evidence: { type: 'array', items: { type: 'string' } },
     uncertainties: { type: 'array', items: { type: 'string' } },
     material_questions: { type: 'array', items: { type: 'string' } },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
     ...ROUTE_FIELDS,
+  },
+}
+
+const ARCHITECTURE_ENVELOPE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'boundaries',
+    'state_owners',
+    'dependency_directions',
+    'lifecycles',
+    'data_flows',
+    'invariants',
+    'falsification_oracles',
+    'non_goals',
+    'milestones',
+  ],
+  properties: {
+    boundaries: { type: 'array', items: { type: 'string' } },
+    state_owners: { type: 'array', items: { type: 'string' } },
+    dependency_directions: { type: 'array', items: { type: 'string' } },
+    lifecycles: { type: 'array', items: { type: 'string' } },
+    data_flows: { type: 'array', items: { type: 'string' } },
+    invariants: { type: 'array', minItems: 1, items: { type: 'string' } },
+    falsification_oracles: { type: 'array', minItems: 1, items: { type: 'string' } },
+    non_goals: { type: 'array', items: { type: 'string' } },
+    milestones: { type: 'array', items: { type: 'string' } },
   },
 }
 
@@ -46,7 +86,8 @@ const ARCHITECTURE_SCHEMA = {
   additionalProperties: false,
   required: [
     'status', 'risk_level', 'architecture_envelope', 'material_questions',
-    'assumptions', 'blocker', 'route_status', 'route_error',
+    'assumptions', 'amended_fields', 'blocker', 'route_status', 'route_error',
+    'context_receipt',
   ],
   properties: {
     status: {
@@ -54,10 +95,29 @@ const ARCHITECTURE_SCHEMA = {
       enum: ['DRAFT_READY', 'AWAITING_USER_DECISION', 'BLOCKED'],
     },
     risk_level: { type: 'string', enum: ['routine', 'strong', 'frontier'] },
-    architecture_envelope: { type: 'object' },
+    architecture_envelope: ARCHITECTURE_ENVELOPE_SCHEMA,
     material_questions: { type: 'array', items: { type: 'string' } },
     assumptions: { type: 'array', items: { type: 'string' } },
+    amended_fields: {
+      type: 'array',
+      uniqueItems: true,
+      items: {
+        type: 'string',
+        enum: [
+          'boundaries',
+          'state_owners',
+          'dependency_directions',
+          'lifecycles',
+          'data_flows',
+          'invariants',
+          'falsification_oracles',
+          'non_goals',
+          'milestones',
+        ],
+      },
+    },
     blocker: { type: ['string', 'null'] },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
     ...ROUTE_FIELDS,
   },
 }
@@ -90,8 +150,9 @@ const TACTICAL_SCHEMA = {
   additionalProperties: false,
   required: [
     'status', 'risk_level', 'execution_objective', 'tasks', 'future_milestones',
+    'campaign_complete_after_wave',
     'final_acceptance_checks', 'regression_commands', 'material_questions',
-    'assumptions', 'blocker', 'route_status', 'route_error',
+    'assumptions', 'blocker', 'route_status', 'route_error', 'context_receipt',
   ],
   properties: {
     status: {
@@ -102,11 +163,13 @@ const TACTICAL_SCHEMA = {
     execution_objective: { type: 'string' },
     tasks: { type: 'array', minItems: 1, maxItems: 2, items: TASK_SCHEMA },
     future_milestones: { type: 'array', items: { type: 'string' } },
+    campaign_complete_after_wave: { type: 'boolean' },
     final_acceptance_checks: { type: 'array', items: { type: 'string' } },
     regression_commands: { type: 'array', items: { type: 'string' } },
     material_questions: { type: 'array', items: { type: 'string' } },
     assumptions: { type: 'array', items: { type: 'string' } },
     blocker: { type: ['string', 'null'] },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
     ...ROUTE_FIELDS,
   },
 }
@@ -117,7 +180,7 @@ const MACRO_GRILL_SCHEMA = {
   required: [
     'verdict', 'finding_type', 'blocking_findings', 'counterexamples',
     'invalid_assumptions', 'material_questions', 'recommended_changes',
-    'route_status', 'route_error',
+    'route_status', 'route_error', 'context_receipt',
   ],
   properties: {
     verdict: { type: 'string', enum: ['PASS', 'CHALLENGE'] },
@@ -132,6 +195,7 @@ const MACRO_GRILL_SCHEMA = {
     invalid_assumptions: { type: 'array', items: { type: 'string' } },
     material_questions: { type: 'array', items: { type: 'string' } },
     recommended_changes: { type: 'array', items: { type: 'string' } },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
     ...ROUTE_FIELDS,
   },
 }
@@ -141,7 +205,7 @@ const CRITIC_SCHEMA = {
   additionalProperties: false,
   required: [
     'verdict', 'finding_type', 'findings', 'material_questions', 'summary',
-    'route_status', 'route_error',
+    'route_status', 'route_error', 'context_receipt',
   ],
   properties: {
     verdict: { type: 'string', enum: ['PASS', 'CHALLENGE'] },
@@ -152,6 +216,7 @@ const CRITIC_SCHEMA = {
     findings: { type: 'array', items: { type: 'string' } },
     material_questions: { type: 'array', items: { type: 'string' } },
     summary: { type: 'string' },
+    context_receipt: CONTEXT_RECEIPT_SCHEMA,
     ...ROUTE_FIELDS,
   },
 }
@@ -256,6 +321,47 @@ function providerGroup(route) {
   return 'openrouter'
 }
 
+const REPOSITORY_CONTEXT = SPEC.inspection?.repository_context || {
+  schema_version: 1,
+  manifest_digest: 'no-repository-context',
+  sources: [],
+  rules_absent: true,
+}
+
+function expectedContextReceipt(context = REPOSITORY_CONTEXT) {
+  return {
+    manifest_digest: context.manifest_digest,
+    rule_digests: (context.sources || []).map((source) => source.sha256),
+  }
+}
+
+function repositoryContextBlock(context = REPOSITORY_CONTEXT) {
+  const rules = (context.sources || []).map((source) => [
+    `RULE ${source.path}`,
+    `scope=${source.scope} precedence=${source.precedence} sha256=${source.sha256}`,
+    source.content,
+  ].join('\n')).join('\n\n')
+  return [
+    'MANDATORY REPOSITORY CONTEXT CONTRACT:',
+    `manifest_digest=${context.manifest_digest}`,
+    rules || 'No repository instruction files apply to this scope.',
+    'Apply these exact rules before reasoning. More specific subtree rules take precedence for their scope.',
+    `EXPECTED CONTEXT RECEIPT:\n${JSON.stringify(expectedContextReceipt(context))}`,
+    'Return that exact context_receipt in the structured result. A missing or different receipt invalidates the generation.',
+  ].join('\n\n')
+}
+
+function withRepositoryContext(prompt) {
+  return `${repositoryContextBlock()}\n\n${prompt}`
+}
+
+function hasValidContextReceipt(result, context = REPOSITORY_CONTEXT) {
+  const expected = expectedContextReceipt(context)
+  return result?.context_receipt?.manifest_digest === expected.manifest_digest &&
+    JSON.stringify(result?.context_receipt?.rule_digests || []) ===
+      JSON.stringify(expected.rule_digests)
+}
+
 function delegationArgs(route, role, taskId, prompt) {
   const value = {
     workflow_id: `planning-${SPEC.session_id.slice(0, 8)}`,
@@ -314,9 +420,10 @@ async function runNative(route, prompt, label, phaseName, schema, agentType = 'a
 }
 
 async function runRouted(route, role, taskId, prompt, label, phaseName, schema) {
+  const contextualPrompt = withRepositoryContext(prompt)
   return isNative(route)
-    ? runNative(route, prompt, label, phaseName, schema)
-    : runExternal(route, role, taskId, prompt, label, phaseName, schema)
+    ? runNative(route, contextualPrompt, label, phaseName, schema)
+    : runExternal(route, role, taskId, contextualPrompt, label, phaseName, schema)
 }
 
 async function runRoutedPool(routes, role, taskId, prompt, label, phaseName, schema) {
@@ -334,7 +441,11 @@ async function runRoutedPool(routes, role, taskId, prompt, label, phaseName, sch
       schema,
     )
     last = { route, result }
-    if (result?.route_status === 'OK') return last
+    if (result?.route_status === 'OK' && hasValidContextReceipt(result)) return last
+    if (result?.route_status === 'OK') {
+      result.route_status = 'MALFORMED'
+      result.route_error = 'repository context receipt is missing or mismatched'
+    }
   }
   return last || { route: uniqueRoutes[0], result: null }
 }
@@ -475,15 +586,26 @@ async function runDiscovery() {
 async function runArchitecture(discovery, correctionEvidence, round, tier) {
   const prompt = [
     `Act as the ${tier}-tier macro architecture drafter.`,
+    `Planning mode: ${PLANNING_MODE}`,
     `Original goal: ${SPEC.objective}`,
     `Working directory: ${SPEC.working_directory}`,
     `Local inspection: ${JSON.stringify(SPEC.inspection)}`,
     `Discovery evidence: ${JSON.stringify(discovery)}`,
     `Persisted user/context evidence: ${JSON.stringify(SPEC.context)}`,
+    PLANNING_MODE === 'amendment'
+      ? `Locked contract requiring a bounded amendment: ${JSON.stringify(SPEC.architecture_contract)}`
+      : '',
+    PLANNING_MODE === 'amendment'
+      ? `Execution calibration evidence: ${JSON.stringify(SPEC.calibration_evidence)}`
+      : '',
     correctionEvidence.length
       ? `One bounded architecture correction is requested from: ${JSON.stringify(correctionEvidence)}`
       : '',
-    'Produce only a macro architecture envelope. Settle system boundaries, state owners, data flow, lifecycles, public and persistence contracts, concurrency, dependency direction, feasibility, migration, rollback, fatal risks, and contract-level milestones.',
+    'Produce the smallest sufficient macro architecture envelope. Include only dimensions material to the approved goal.',
+    'Name concrete invariants and resolve only ownership, lifecycle, data-flow, dependency, compatibility, migration, concurrency, feasibility, or rollback questions that could make the goal impossible.',
+    PLANNING_MODE === 'amendment'
+      ? 'Change only envelope fields contradicted by the supplied execution evidence. List those exact field names in amended_fields; the compiler discards every unlisted change and preserves the locked value.'
+      : 'Return amended_fields=[] and do not attempt to make the architecture exhaustive.',
     'Do not plan files, signatures, commands, fixtures, or detailed future tasks.',
     'Prove that the architecture is implementable before optimizing a narrow component.',
     'Do not ask for repository facts.',
@@ -498,6 +620,31 @@ async function runArchitecture(discovery, correctionEvidence, round, tier) {
     'Architecture',
     ARCHITECTURE_SCHEMA,
   )
+}
+
+function constrainArchitectureAmendment(architecture) {
+  if (PLANNING_MODE !== 'amendment' || !architecture) return architecture
+  const changed = new Set(architecture.amended_fields || [])
+  if (!changed.size) {
+    return {
+      ...architecture,
+      status: 'BLOCKED',
+      blocker: 'architecture amendment did not name any contradicted envelope field',
+    }
+  }
+  return {
+    ...architecture,
+    architecture_envelope: Object.fromEntries(
+      Object.entries(SPEC.architecture_contract.architecture_envelope).map(
+        ([field, lockedValue]) => [
+          field,
+          changed.has(field)
+            ? architecture.architecture_envelope[field]
+            : lockedValue,
+        ],
+      ),
+    ),
+  }
 }
 
 function grillAssignments(riskLevel) {
@@ -544,9 +691,11 @@ async function runMacroGrill(architecture, riskLevel, round) {
       `Architecture envelope: ${JSON.stringify(architecture.architecture_envelope)}`,
       'You intentionally do not receive a tactical RoutePlan.',
       'Try to prove fatal contradictions in ownership, state lifecycle, data flow, dependency direction, public or persistence contracts, concurrency, migration, rollback, or implementability.',
+      'Challenge only dimensions material to the goal. Do not demand completeness for its own sake.',
       'Do not discuss commands, timeouts, fixtures, file-level scope, implementation signatures, or distant task details.',
       'Use ARCHITECTURE_FATAL only when no bounded correction can satisfy the approved goal.',
       'Use ARCHITECTURE_REPAIRABLE for a precise envelope correction. Use EXTERNAL only for a real unavailable decision or dependency.',
+      'A new round is justified only by new evidence or a concrete changed contract clause, never by rephrasing an earlier concern.',
       'PASS only when no macro blocker remains.',
       DECISION_INSTRUCTION,
     ].join('\n\n')
@@ -607,6 +756,8 @@ async function runTacticalPlanner(architecture, discovery, correctionEvidence, c
       : '',
     'Return exactly one or two evidence-ready tasks for the immediate dependency wave.',
     'Put all later work in future_milestones as contract-level statements only.',
+    'Set campaign_complete_after_wave=true only when this immediate wave genuinely completes the original campaign and no future milestone remains.',
+    'If later implementation remains, set campaign_complete_after_wave=false. Do not run the campaign final gate after an intermediate wave.',
     'Do not reopen macro architecture without new repository evidence.',
     'Return execution_objective as the narrow current objective consistent with the locked architecture and original user goal.',
     'For each immediate task return id, objective, expected_artifact, dependencies, non_goals, relative allowed_paths, permission, complexity, acceptance_checks, targeted_commands, and affected_commands.',
@@ -635,6 +786,19 @@ function semanticDraftFindings(draft) {
   if (!Array.isArray(draft.tasks) || !draft.tasks.length || draft.tasks.length > 2) {
     findings.push('near-wave plan must contain one or two tasks')
     return findings
+  }
+  if (
+    draft.campaign_complete_after_wave === true &&
+    Array.isArray(draft.future_milestones) &&
+    draft.future_milestones.length
+  ) {
+    findings.push('campaign_complete_after_wave cannot be true while future milestones remain')
+  }
+  if (
+    draft.campaign_complete_after_wave === false &&
+    (!Array.isArray(draft.future_milestones) || !draft.future_milestones.length)
+  ) {
+    findings.push('an intermediate wave must name at least one contract-level future milestone')
   }
   const ids = new Set()
   for (const task of draft.tasks) {
@@ -704,6 +868,49 @@ function effectiveRisk(draft, architectureRisk) {
   )
 }
 
+function lockedArchitectureContract(
+  architecture,
+  riskLevel,
+  architecturePlannerRoute,
+  grillResults,
+  macroRounds,
+) {
+  if (REUSE_ARCHITECTURE) return SPEC.architecture_contract
+  const architectureEnvelope = PLANNING_MODE === 'amendment'
+    ? Object.fromEntries(Object.entries(SPEC.architecture_contract.architecture_envelope).map(
+      ([field, lockedValue]) => [
+        field,
+        architecture.amended_fields.includes(field)
+          ? architecture.architecture_envelope[field]
+          : lockedValue,
+      ],
+    ))
+    : architecture.architecture_envelope
+  return {
+    schema_version: 1,
+    status: 'LOCKED',
+    version: Number(SPEC.architecture_contract?.version || 0) + 1,
+    original_objective: SPEC.objective,
+    risk_level: riskLevel,
+    architecture_envelope: architectureEnvelope,
+    assumptions: architecture.assumptions,
+    planner_route: architecturePlannerRoute,
+    repository_context_digest: REPOSITORY_CONTEXT.manifest_digest,
+    grill: {
+      verdict: riskLevel === 'routine' ? 'SKIPPED' : 'PASS',
+      routes: grillResults.map((result) => result.route),
+      roles: grillResults.map((result) => result.role),
+      rounds: riskLevel === 'routine' ? 0 : macroRounds,
+      evidence: grillResults.map((result) => ({
+        role: result.role,
+        route: result.route,
+        finding_type: result.finding_type,
+        counterexamples: result.counterexamples,
+      })),
+    },
+  }
+}
+
 function buildRoutePlan(
   draft,
   architecture,
@@ -713,8 +920,15 @@ function buildRoutePlan(
   grillResults,
   macroRounds,
 ) {
-  const assignments = grillAssignments(riskLevel)
-  const required = riskLevel !== 'routine'
+  const architectureContract = lockedArchitectureContract(
+    architecture,
+    riskLevel,
+    architecturePlannerRoute,
+    grillResults,
+    macroRounds,
+  )
+  const contractGrill = architectureContract.grill || {}
+  const required = architectureContract.risk_level !== 'routine'
   const finalLadders = rotateLadderPairs(
     ROUTING_LADDERS[riskLevel],
     seedValue(`${SPEC.session_id}:final`),
@@ -726,6 +940,7 @@ function buildRoutePlan(
     working_directory: SPEC.working_directory,
     planning: {
       mode: 'adaptive',
+      campaign_mode: PLANNING_MODE,
       workflow_protocol_version: SPEC.workflow_protocol_version,
       session_id: SPEC.session_id,
       discovery_performed: SPEC.discovery_tasks.length > 0,
@@ -733,10 +948,13 @@ function buildRoutePlan(
       critic_route: criticRoute,
       critic_verdict: 'PASS',
       assumptions: [
-        ...architecture.assumptions,
+        ...(architectureContract.assumptions || []),
         ...draft.assumptions,
       ],
-      architecture_envelope: architecture.architecture_envelope,
+      architecture_contract: architectureContract,
+      architecture_envelope: architectureContract.architecture_envelope,
+      campaign_complete_after_wave: draft.campaign_complete_after_wave,
+      wave_index: Number(SPEC.wave_index || 0) + 1,
       original_objective: SPEC.objective,
       future_milestones: draft.future_milestones,
       limits: SPEC.planning_limits,
@@ -747,9 +965,9 @@ function buildRoutePlan(
         signals: required
           ? [`${riskLevel} macro architecture risk requires independent feasibility proof`]
           : [],
-        routes: required ? grillResults.map((result) => result.route) : [],
-        roles: required ? grillResults.map((result) => result.role) : [],
-        rounds: required ? macroRounds : 0,
+        routes: required ? (contractGrill.routes || []) : [],
+        roles: required ? (contractGrill.roles || []) : [],
+        rounds: required ? Number(contractGrill.rounds || 1) : 0,
         open_blockers: [],
         verdict: required ? 'PASS' : 'SKIPPED',
       },
@@ -860,7 +1078,37 @@ let macroRounds = 0
 let macroGrill = []
 const architectureCorrections = []
 
-while (macroRounds < MAX_MACRO_ROUNDS) {
+if (REUSE_ARCHITECTURE) {
+  const locked = SPEC.architecture_contract
+  architectureTier = locked.risk_level
+  architecturePlannerRoute = locked.planner_route
+  architecture = {
+    status: 'DRAFT_READY',
+    risk_level: locked.risk_level,
+    architecture_envelope: locked.architecture_envelope,
+    material_questions: [],
+    assumptions: locked.assumptions || [],
+    blocker: null,
+    route_status: 'OK',
+    route_error: null,
+    context_receipt: expectedContextReceipt(),
+  }
+  macroRounds = Number(locked.grill?.rounds || 0)
+  macroGrill = (locked.grill?.routes || []).map((route, index) => ({
+    route,
+    role: locked.grill?.roles?.[index] || `persisted-griller-${index + 1}`,
+    verdict: 'PASS',
+    finding_type: 'NONE',
+  }))
+} else {
+  if (PLANNING_MODE === 'amendment') {
+    architectureCorrections.push({
+      type: 'ARCHITECTURE_CONTRADICTION',
+      contract: SPEC.architecture_contract,
+      evidence: SPEC.calibration_evidence,
+    })
+  }
+  while (macroRounds < MAX_MACRO_ROUNDS) {
   macroRounds += 1
   phase('Architecture')
   const routedArchitecture = await runArchitecture(
@@ -870,7 +1118,7 @@ while (macroRounds < MAX_MACRO_ROUNDS) {
     architectureTier,
   )
   architecturePlannerRoute = routedArchitecture.route
-  architecture = routedArchitecture.result
+  architecture = constrainArchitectureAmendment(routedArchitecture.result)
   if (!architecture || architecture.route_status !== 'OK') {
     return {
       status: 'BLOCKED',
@@ -985,6 +1233,7 @@ while (macroRounds < MAX_MACRO_ROUNDS) {
     findings: blockers,
     reports: macroGrill,
   })
+  }
 }
 
 if (!architecture) {

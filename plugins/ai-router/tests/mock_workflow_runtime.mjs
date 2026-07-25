@@ -4,6 +4,9 @@ const [scriptPath, scenario = 'success'] = process.argv.slice(2)
 if (!scriptPath) throw new Error('script path is required')
 
 const source = fs.readFileSync(scriptPath, 'utf8').replace('export const meta =', 'const meta =')
+const planMatch = source.match(/const PLAN = (.+)\nconst DELEGATE_TOOL/)
+if (!planMatch) throw new Error('plan was not embedded')
+const plan = JSON.parse(planMatch[1])
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const labels = []
 const labelCounts = new Map()
@@ -12,6 +15,18 @@ let maxActive = 0
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function contextReceipt(label) {
+  const task = plan.tasks.find((candidate) => label.includes(`:${candidate.id}:`))
+  const context = task?.repository_context || plan.repository_context || {
+    manifest_digest: 'no-repository-context',
+    sources: [],
+  }
+  return {
+    manifest_digest: context.manifest_digest,
+    rule_digests: (context.sources || []).map((source) => source.sha256),
+  }
 }
 
 async function agent(prompt, options = {}) {
@@ -25,6 +40,7 @@ async function agent(prompt, options = {}) {
 
   if (label.startsWith('replan:')) {
     return {
+      context_receipt: contextReceipt(label),
       can_progress: true,
       revised_objective: 'Use a materially different approach',
       approach_fingerprint: `approach-${labels.length}`,
@@ -65,6 +81,7 @@ async function agent(prompt, options = {}) {
       }
     }).slice(0, status === 'PASS' ? undefined : 1)
     return {
+      context_receipt: contextReceipt(label),
       status,
       level,
       checks_requested: args.checks.length,
@@ -77,6 +94,7 @@ async function agent(prompt, options = {}) {
   }
   if (label.startsWith('log-summarizer:')) {
     return {
+      context_receipt: contextReceipt(label),
       status: 'SUMMARIZED',
       summary: 'Compact routed mock failure evidence',
       failure_signature: 'mock-failure-signature',
@@ -89,6 +107,7 @@ async function agent(prompt, options = {}) {
   if (label.startsWith('diagnose:')) {
     const outOfScope = scenario === 'out-of-scope'
     return {
+      context_receipt: contextReceipt(label),
       status: 'DIAGNOSED',
       cause: outOfScope ? 'Fix requires another module' : 'Mock root cause',
       confidence: 'high',
@@ -103,12 +122,15 @@ async function agent(prompt, options = {}) {
   }
   if (label.startsWith('calibrate:')) {
     return {
-      verdict: 'ALIGNED',
+      context_receipt: contextReceipt(label),
+      verdict: 'CONTINUE',
       summary: 'Mock dependency wave remains aligned',
       findings: [],
       task_updates: [],
       material_question: null,
       requested_paths: [],
+      contradicted_invariant: null,
+      evidence: [],
     }
   }
   if (label.startsWith('verifier:') || label.startsWith('test-intent-verifier:') || label.startsWith('final-gate:')) {
@@ -117,6 +139,7 @@ async function agent(prompt, options = {}) {
       (scenario === 'final-gate-escalate' && label.startsWith('final-gate:') && label.includes(':codex-terra:')) ||
       (scenario === 'final-gate-fail-all' && label.startsWith('final-gate:'))
     return {
+      context_receipt: contextReceipt(label),
       verdict: shouldFail ? 'FAIL' : 'PASS',
       summary: shouldFail ? 'Mock verifier rejected the first route' : 'Mock verification passed',
       findings: shouldFail ? ['first route failed'] : [],
@@ -125,6 +148,7 @@ async function agent(prompt, options = {}) {
     }
   }
   return {
+    context_receipt: contextReceipt(label),
     status: 'COMPLETED',
     summary: 'Mock worker completed',
     changed_files: scenario === 'test-intent' ? ['tests/mock.test.js'] : ['src/mock'],

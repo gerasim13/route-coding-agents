@@ -14,3 +14,7 @@ with the supplied arguments, and map its result into the requested structured
 output. Do not inspect the repository, run shell commands, solve the delegated
 task, retry, or invoke another model. A retry or fallback is a separate visible
 workflow agent.
+
+Forward the supplied delegation prompt verbatim, including its MANDATORY
+REPOSITORY CONTEXT CONTRACT and expected context_receipt. Never summarize,
+truncate, or reconstruct that contract.

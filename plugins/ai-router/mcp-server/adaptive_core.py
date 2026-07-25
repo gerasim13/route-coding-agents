@@ -24,6 +24,8 @@ SESSION_STATES = {
     "PLANNING",
     "GRILLING",
     "CRITIQUING",
+    "CONTRACT_LOCKED",
+    "ARCHITECTURE_AMENDMENT_REQUIRED",
     "READY_FOR_APPROVAL",
     "EXECUTING",
     "AWAITING_SCOPE_APPROVAL",
@@ -39,6 +41,8 @@ PLANNING_STATES = {
     "PLANNING",
     "GRILLING",
     "CRITIQUING",
+    "CONTRACT_LOCKED",
+    "ARCHITECTURE_AMENDMENT_REQUIRED",
 }
 TRANSITIONS = {
     "INSPECTING": {"DISCOVERING", "PLANNING", "BLOCKED"},
@@ -47,8 +51,16 @@ TRANSITIONS = {
     "PLANNING": {"GRILLING", "CRITIQUING", "BLOCKED"},
     "GRILLING": {"AWAITING_USER_DECISION", "PLANNING", "CRITIQUING", "BLOCKED"},
     "CRITIQUING": {"PLANNING", "READY_FOR_APPROVAL", "BLOCKED"},
+    "CONTRACT_LOCKED": {"PLANNING", "BLOCKED"},
+    "ARCHITECTURE_AMENDMENT_REQUIRED": {"PLANNING", "BLOCKED"},
     "READY_FOR_APPROVAL": {"EXECUTING", "BLOCKED"},
-    "EXECUTING": {"AWAITING_SCOPE_APPROVAL", "VERIFIED", "BLOCKED"},
+    "EXECUTING": {
+        "CONTRACT_LOCKED",
+        "ARCHITECTURE_AMENDMENT_REQUIRED",
+        "AWAITING_SCOPE_APPROVAL",
+        "VERIFIED",
+        "BLOCKED",
+    },
     "AWAITING_SCOPE_APPROVAL": {"PLANNING", "EXECUTING", "BLOCKED"},
     "VERIFIED": set(),
     "BLOCKED": set(),
@@ -95,7 +107,7 @@ GENERATED_DIRS = {
     "target",
 }
 CONTROLLER_MODE = "workflow-only"
-CONTROLLER_PROTOCOL_VERSION = 10
+CONTROLLER_PROTOCOL_VERSION = 11
 MAX_PLANNING_PASSES = 2
 CONTROLLER_BLOCKED_TOOLS = {
     "Agent",
@@ -110,6 +122,14 @@ ROUTER_MCP_PREFIX = "mcp__plugin_ai-router_ai-router__"
 DIRECT_GENERATION_MCP_PREFIXES = (
     "mcp__codex__",
     "mcp__gemini-cli__",
+)
+
+REPOSITORY_RULE_NAMES = ("AGENTS.md", "CLAUDE.md", "CONTEXT.md")
+MAX_REPOSITORY_RULE_BYTES = 262_144
+MAX_REPOSITORY_CONTEXT_BYTES = 1_048_576
+RULE_REFERENCE_RE = re.compile(
+    r"(?m)(?:^|[\s(])@(?P<at>/[^\s)]+\.md|[A-Za-z0-9_./-]+\.md)"
+    r"|(?:^|[\s])\((?P<link>[^)\s]+\.md)\)"
 )
 
 
@@ -273,6 +293,271 @@ def workspace_fingerprint(working_directory: str | Path) -> str:
     return hasher.hexdigest()
 
 
+def _path_is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+    except ValueError:
+        return False
+    return True
+
+
+def _safe_rule_reference(path: Path, worktree: Path) -> bool:
+    if path.suffix.lower() != ".md" or SENSITIVE_PATH_RE.search(str(path)):
+        return False
+    if _path_is_within(path, worktree):
+        return True
+    home = Path.home().resolve()
+    return any(
+        _path_is_within(path, allowed)
+        for allowed in (home / ".codex", home / ".claude")
+    )
+
+
+def _rule_scope(path: Path, worktree: Path, inherited_scope: str = ".") -> str:
+    if not _path_is_within(path, worktree):
+        return inherited_scope
+    relative_parent = path.parent.relative_to(worktree)
+    value = relative_parent.as_posix()
+    return value if value != "." else "."
+
+
+def _instruction_directories(worktree: Path, target: Path) -> list[Path]:
+    directory = target if target.is_dir() else target.parent
+    if not target.exists() and not target.suffix:
+        directory = target
+    if not _path_is_within(directory, worktree):
+        raise ValueError(f"repository context target escapes the worktree: {target}")
+    directories: list[Path] = []
+    current = directory
+    while _path_is_within(current, worktree):
+        directories.append(current)
+        if current == worktree:
+            break
+        current = current.parent
+    return list(reversed(directories))
+
+
+def _referenced_rule_paths(source: Path, content: str, worktree: Path) -> list[Path]:
+    references: list[Path] = []
+    for match in RULE_REFERENCE_RE.finditer(content):
+        raw = match.group("at") or match.group("link")
+        if not raw or "://" in raw:
+            continue
+        raw = raw.split("#", 1)[0]
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = source.parent / candidate
+        try:
+            candidate = candidate.resolve()
+        except OSError:
+            continue
+        if candidate.is_file() and _safe_rule_reference(candidate, worktree):
+            references.append(candidate)
+    return references
+
+
+def _repository_context_manifest_payload(
+    *,
+    worktree: Path,
+    target_paths: list[str],
+    sources: list[dict[str, Any]],
+    architecture_contract_digest: str | None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "worktree": str(worktree),
+        "target_paths": target_paths,
+        "architecture_contract_digest": architecture_contract_digest,
+        "sources": [
+            {
+                "path": source["path"],
+                "scope": source["scope"],
+                "precedence": source["precedence"],
+                "sha256": source["sha256"],
+            }
+            for source in sources
+        ],
+    }
+
+
+def resolve_repository_context(
+    working_directory: str | Path,
+    allowed_paths: list[str] | None = None,
+    *,
+    include_descendants: bool = False,
+    architecture_contract: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    identity = _worktree_identity(working_directory)
+    worktree = Path(identity["worktree"]).resolve()
+    requested = allowed_paths or ["."]
+    target_paths: list[str] = []
+    candidates: list[tuple[Path, str, int]] = []
+
+    for raw in requested:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("repository context paths must be non-empty strings")
+        relative = Path(raw)
+        if relative.is_absolute():
+            raise ValueError(f"repository context path must be relative: {raw}")
+        target = (worktree / relative).resolve()
+        if not _path_is_within(target, worktree):
+            raise ValueError(f"repository context path escapes the worktree: {raw}")
+        normalized = target.relative_to(worktree).as_posix()
+        target_paths.append(normalized if normalized != "." else ".")
+        for directory in _instruction_directories(worktree, target):
+            depth = len(directory.relative_to(worktree).parts)
+            for name in REPOSITORY_RULE_NAMES:
+                candidate = directory / name
+                if candidate.is_file():
+                    candidates.append(
+                        (candidate.resolve(), _rule_scope(candidate, worktree), depth)
+                    )
+
+    if include_descendants:
+        for name in REPOSITORY_RULE_NAMES:
+            for candidate in worktree.rglob(name):
+                relative = candidate.relative_to(worktree).as_posix()
+                if _is_generated_path(relative) or SENSITIVE_PATH_RE.search(relative):
+                    continue
+                depth = len(candidate.parent.relative_to(worktree).parts)
+                candidates.append(
+                    (candidate.resolve(), _rule_scope(candidate, worktree), depth)
+                )
+
+    queue = sorted(
+        candidates,
+        key=lambda item: (item[2], item[0].as_posix()),
+    )
+    sources: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+    total_bytes = 0
+    while queue:
+        path, inherited_scope, precedence = queue.pop(0)
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            raw = path.read_bytes()
+        except OSError as error:
+            raise ValueError(f"mandatory repository rule is unreadable: {path}") from error
+        if len(raw) > MAX_REPOSITORY_RULE_BYTES:
+            raise ValueError(f"mandatory repository rule is too large: {path}")
+        total_bytes += len(raw)
+        if total_bytes > MAX_REPOSITORY_CONTEXT_BYTES:
+            raise ValueError("applicable repository rules exceed the context safety limit")
+        decoded = raw.decode("utf-8", errors="replace")
+        content = redact_text(decoded)
+        scope = _rule_scope(path, worktree, inherited_scope)
+        display_path = (
+            path.relative_to(worktree).as_posix()
+            if _path_is_within(path, worktree)
+            else str(path)
+        )
+        source = {
+            "path": display_path,
+            "absolute_path": str(path),
+            "scope": scope,
+            "precedence": precedence,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "content": content,
+        }
+        sources.append(source)
+        for referenced in _referenced_rule_paths(path, decoded, worktree):
+            queue.append((referenced, scope, precedence + 1))
+
+    sources.sort(key=lambda item: (item["precedence"], item["path"]))
+    architecture_digest = (
+        json_digest(architecture_contract)
+        if isinstance(architecture_contract, dict)
+        else None
+    )
+    manifest_payload = _repository_context_manifest_payload(
+        worktree=worktree,
+        target_paths=sorted(set(target_paths)),
+        sources=sources,
+        architecture_contract_digest=architecture_digest,
+    )
+    manifest_digest = json_digest(manifest_payload)
+    return {
+        **manifest_payload,
+        "manifest_digest": manifest_digest,
+        "source_count": len(sources),
+        "sources": sources,
+        "rules_absent": not sources,
+    }
+
+
+def validate_repository_context(contract: Any) -> dict[str, Any]:
+    if not isinstance(contract, dict) or contract.get("schema_version") != 1:
+        raise ValueError("repository context contract is missing or invalid")
+    worktree_raw = contract.get("worktree")
+    if not isinstance(worktree_raw, str):
+        raise ValueError("repository context worktree is missing")
+    worktree = Path(worktree_raw).resolve()
+    sources = contract.get("sources")
+    if not isinstance(sources, list):
+        raise ValueError("repository context sources must be an array")
+    for source in sources:
+        if not isinstance(source, dict):
+            raise ValueError("repository context source is invalid")
+        absolute = source.get("absolute_path")
+        expected = source.get("sha256")
+        if not isinstance(absolute, str) or not isinstance(expected, str):
+            raise ValueError("repository context source digest is missing")
+        path = Path(absolute).resolve()
+        try:
+            actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as error:
+            raise ValueError(f"mandatory repository rule is unavailable: {path}") from error
+        if actual != expected:
+            raise ValueError(f"mandatory repository rule changed after planning: {path}")
+    manifest_payload = _repository_context_manifest_payload(
+        worktree=worktree,
+        target_paths=list(contract.get("target_paths") or []),
+        sources=sources,
+        architecture_contract_digest=contract.get("architecture_contract_digest"),
+    )
+    if json_digest(manifest_payload) != contract.get("manifest_digest"):
+        raise ValueError("repository context manifest digest does not match")
+    return contract
+
+
+def attach_repository_context(plan: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(plan, dict):
+        raise ValueError("plan must be an object")
+    enriched = json.loads(json.dumps(plan))
+    working_directory = enriched.get("working_directory")
+    planning = enriched.get("planning")
+    architecture = (
+        planning.get("architecture_contract")
+        if isinstance(planning, dict)
+        else None
+    )
+    if not isinstance(architecture, dict) and isinstance(planning, dict):
+        envelope = planning.get("architecture_envelope")
+        architecture = envelope if isinstance(envelope, dict) else None
+    tasks = enriched.get("tasks")
+    if not isinstance(tasks, list):
+        raise ValueError("plan tasks must be an array")
+    all_allowed_paths: list[str] = []
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        allowed_paths = list(task.get("allowed_paths") or ["."])
+        all_allowed_paths.extend(allowed_paths)
+        task["repository_context"] = resolve_repository_context(
+            working_directory,
+            allowed_paths,
+            architecture_contract=architecture,
+        )
+    enriched["repository_context"] = resolve_repository_context(
+        working_directory,
+        list(dict.fromkeys(all_allowed_paths)) or ["."],
+        architecture_contract=architecture,
+    )
+    return enriched
+
+
 def _candidate_checks(root: Path) -> list[dict[str, str]]:
     candidates: list[dict[str, str]] = []
 
@@ -369,6 +654,11 @@ def inspect_workspace(working_directory: str) -> dict[str, Any]:
             {"extension": extension, "count": count}
             for extension, count in language_extensions
         ],
+        "repository_context": resolve_repository_context(
+            root,
+            ["."],
+            include_descendants=True,
+        ),
         "candidate_checks": _candidate_checks(root),
         "inspection_is_non_generating": True,
     }
@@ -384,6 +674,10 @@ def _session_paths(session_id: str, root: Path) -> tuple[Path, Path]:
 def _controller_state() -> dict[str, Any]:
     return {
         "mode": CONTROLLER_MODE,
+        "architecture_contract": None,
+        "wave_index": 0,
+        "wave_history": [],
+        "last_calibration": None,
         "planning": None,
         "planning_cycle": 1,
         "prepared_plan": None,
@@ -395,8 +689,8 @@ def _controller_state() -> dict[str, Any]:
 
 def _upgrade_session(payload: dict[str, Any]) -> bool:
     changed = False
-    if payload.get("schema_version") != 2:
-        payload["schema_version"] = 2
+    if payload.get("schema_version") != 3:
+        payload["schema_version"] = 3
         changed = True
     controller = payload.get("controller")
     if not isinstance(controller, dict):
@@ -483,6 +777,10 @@ def _session_summary(payload: dict[str, Any], *, resumed: bool) -> dict[str, Any
         "controller": {
             "mode": controller.get("mode"),
             "protocol_version": CONTROLLER_PROTOCOL_VERSION,
+            "architecture_contract": controller.get("architecture_contract"),
+            "wave_index": int(controller.get("wave_index") or 0),
+            "wave_history": list(controller.get("wave_history") or [])[-20:],
+            "last_calibration": controller.get("last_calibration"),
             "active_workflow_protocol_version": active_protocol_version,
             "needs_recompile": (
                 isinstance(active_contract, dict)
@@ -529,7 +827,7 @@ def start_session(objective: str, working_directory: str, root: Path | None = No
     session_id = uuid.uuid4().hex
     now = _utc_now()
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "session_id": session_id,
         "objective": redact_text(objective.strip(), limit=20_000),
         "state": "INSPECTING",
@@ -673,6 +971,31 @@ def _reconcile_controller(payload: dict[str, Any], state: Path) -> bool:
             route_plan = result.get("route_plan")
             if isinstance(route_plan, dict):
                 contract["result_plan_digest"] = json_digest(route_plan)
+                planning_data = route_plan.get("planning")
+                architecture = (
+                    planning_data.get("architecture_contract")
+                    if isinstance(planning_data, dict)
+                    else None
+                )
+                if isinstance(architecture, dict):
+                    existing_architecture = controller.get("architecture_contract")
+                    incoming_digest = architecture.get("contract_digest")
+                    if (
+                        isinstance(existing_architecture, dict)
+                        and incoming_digest
+                        and existing_architecture.get("contract_digest") == incoming_digest
+                    ):
+                        persisted_architecture = existing_architecture
+                    else:
+                        persisted_architecture = json.loads(json.dumps(architecture))
+                        persisted_architecture["schema_version"] = 1
+                        persisted_architecture["status"] = "LOCKED"
+                        persisted_architecture["contract_digest"] = json_digest(architecture)
+                        persisted_architecture["locked_at"] = _utc_now()
+                        persisted_architecture["workspace_fingerprint"] = (
+                            payload.get("workspace_fingerprint")
+                        )
+                    controller["architecture_contract"] = persisted_architecture
             if result_status == "PLAN_READY" and payload.get("state") in PLANNING_STATES:
                 _append_automatic_checkpoint(
                     payload,
@@ -717,6 +1040,56 @@ def _reconcile_controller(payload: dict[str, Any], state: Path) -> bool:
                     {"run_id": contract.get("run_id")},
                 )
                 _release_workflow_lease(payload, state)
+            elif result_status in {"WAVE_COMPLETE", "WAVE_REPLAN_REQUIRED"}:
+                controller["wave_index"] = int(controller.get("wave_index") or 0) + 1
+                controller["last_calibration"] = _sanitize_json(
+                    result.get("calibration") or result.get("calibrations") or {}
+                )
+                history = controller.setdefault("wave_history", [])
+                history.append(
+                    {
+                        "wave_index": controller["wave_index"],
+                        "status": result_status,
+                        "workflow_id": result.get("workflow_id"),
+                        "completed_at": contract.get("completed_at"),
+                        "result_digest": json_digest(result),
+                    }
+                )
+                controller["wave_history"] = history[-100:]
+                _append_automatic_checkpoint(
+                    payload,
+                    "CONTRACT_LOCKED",
+                    "execution wave completed and calibrated against the persistent architecture contract",
+                    {
+                        "run_id": contract.get("run_id"),
+                        "wave_index": controller["wave_index"],
+                        "result_status": result_status,
+                    },
+                )
+                controller["planning"] = None
+                controller["prepared_plan"] = None
+                controller["execution"] = None
+                _release_workflow_lease(payload, state)
+            elif result_status == "ARCHITECTURE_AMENDMENT_REQUIRED":
+                architecture = controller.get("architecture_contract")
+                if isinstance(architecture, dict):
+                    architecture["status"] = "AMENDMENT_REQUIRED"
+                    architecture["contradiction"] = _sanitize_json(
+                        result.get("architecture_contradiction") or result
+                    )
+                controller["last_calibration"] = _sanitize_json(
+                    result.get("calibration") or result.get("calibrations") or {}
+                )
+                _append_automatic_checkpoint(
+                    payload,
+                    "ARCHITECTURE_AMENDMENT_REQUIRED",
+                    "execution evidence contradicted a named architecture invariant",
+                    {"run_id": contract.get("run_id"), "result": result},
+                )
+                controller["planning"] = None
+                controller["prepared_plan"] = None
+                controller["execution"] = None
+                _release_workflow_lease(payload, state)
             elif result_status == "AWAITING_SCOPE_APPROVAL":
                 _append_automatic_checkpoint(
                     payload,
@@ -759,6 +1132,18 @@ def _recovery_directive(payload: dict[str, Any]) -> str:
             + "Ask the one consolidated user-authority question, then compile the final "
             "registered Planning Workflow. That pass must resolve technical uncertainty "
             "with explicit assumptions and cannot ask another planning question."
+        )
+    if state == "CONTRACT_LOCKED":
+        return (
+            prefix
+            + "Reuse the persistent locked ArchitectureContract. Compile the next rolling "
+            "wave only; do not draft or grill the full architecture again."
+        )
+    if state == "ARCHITECTURE_AMENDMENT_REQUIRED":
+        return (
+            prefix
+            + "Compile a bounded architecture amendment for only the contradicted named "
+            "invariants, then grill only those changed clauses."
         )
     if state in PLANNING_STATES:
         planning = controller.get("planning") or {}
@@ -941,10 +1326,24 @@ def planning_compilation_policy(
             "planning pass limit reached; start execution from the best current plan "
             "or start a replacement AI Router session after a concrete blocker"
         )
+    architecture_contract = payload["controller"].get("architecture_contract")
+    if current == "ARCHITECTURE_AMENDMENT_REQUIRED":
+        planning_mode = "amendment"
+    elif (
+        isinstance(architecture_contract, dict)
+        and architecture_contract.get("status") == "LOCKED"
+    ):
+        planning_mode = "wave"
+    else:
+        planning_mode = "architecture"
     return {
         "planning_cycle": int(payload["controller"].get("planning_cycle") or 1),
         "planning_pass": planning_pass,
         "max_planning_passes": MAX_PLANNING_PASSES,
+        "planning_mode": planning_mode,
+        "wave_index": int(payload["controller"].get("wave_index") or 0),
+        "architecture_contract": architecture_contract,
+        "calibration_evidence": payload["controller"].get("last_calibration"),
         "decision_policy": (
             "finalize_with_assumptions"
             if planning_pass == MAX_PLANNING_PASSES
@@ -1378,6 +1777,8 @@ def checkpoint_session(
     payload["checkpoints"] = payload["checkpoints"][-200:]
     _atomic_json(session_path, payload)
     if current == "EXECUTING" and next_state in {
+        "CONTRACT_LOCKED",
+        "ARCHITECTURE_AMENDMENT_REQUIRED",
         "AWAITING_SCOPE_APPROVAL",
         "VERIFIED",
         "BLOCKED",

@@ -21,6 +21,14 @@ assert SPEC and SPEC.loader
 router_core = importlib.util.module_from_spec(SPEC)
 sys.modules["router_core"] = router_core
 SPEC.loader.exec_module(router_core)
+ADAPTIVE_PATH = PLUGIN_ROOT / "mcp-server" / "adaptive_core.py"
+ADAPTIVE_SPEC = importlib.util.spec_from_file_location(
+    "adaptive_core_for_router_tests",
+    ADAPTIVE_PATH,
+)
+assert ADAPTIVE_SPEC and ADAPTIVE_SPEC.loader
+adaptive_context = importlib.util.module_from_spec(ADAPTIVE_SPEC)
+ADAPTIVE_SPEC.loader.exec_module(adaptive_context)
 
 
 def valid_plan(working_directory: str) -> dict:
@@ -84,6 +92,51 @@ def valid_plan(working_directory: str) -> dict:
             },
         },
     }
+
+
+def campaignize_plan(plan: dict, *, complete: bool) -> dict:
+    envelope = {
+        "boundaries": ["bounded component"],
+        "state_owners": ["existing component owner"],
+        "dependency_directions": ["caller depends on component"],
+        "lifecycles": ["existing lifecycle remains authoritative"],
+        "data_flows": ["input to verified output"],
+        "invariants": ["the bounded behavior remains testable"],
+        "falsification_oracles": ["the mandatory checks falsify regressions"],
+        "non_goals": ["no unrelated architecture changes"],
+        "milestones": [] if complete else ["recalibrate before later work"],
+    }
+    contract = {
+        "schema_version": 1,
+        "status": "LOCKED",
+        "version": 1,
+        "original_objective": plan["objective"],
+        "risk_level": "routine",
+        "architecture_envelope": envelope,
+        "assumptions": [],
+        "planner_route": "codex-sol",
+        "repository_context_digest": "0" * 64,
+        "grill": {
+            "verdict": "SKIPPED",
+            "routes": [],
+            "roles": [],
+            "rounds": 0,
+            "evidence": [],
+        },
+    }
+    plan["planning"].update(
+        {
+            "campaign_mode": "architecture",
+            "workflow_protocol_version": router_core.WORKFLOW_PROTOCOL_VERSION,
+            "architecture_contract": contract,
+            "architecture_envelope": envelope,
+            "campaign_complete_after_wave": complete,
+            "wave_index": 1,
+            "original_objective": plan["objective"],
+            "future_milestones": [] if complete else ["recalibrate before later work"],
+        }
+    )
+    return plan
 
 
 class PlanValidationTests(unittest.TestCase):
@@ -357,12 +410,18 @@ class PlanValidationTests(unittest.TestCase):
 class DocumentationTests(unittest.TestCase):
     def test_activation_command_is_identical_in_readme_and_skills(self) -> None:
         exact_command = "/ai-router:start-workflow <rough software goal>"
-        readme = (PLUGIN_ROOT.parents[1] / "README.md").read_text(encoding="utf-8")
-        portable_skill = (PLUGIN_ROOT.parents[1] / "SKILL.md").read_text(encoding="utf-8")
         start_skill = (PLUGIN_ROOT / "claude-skills" / "start-workflow" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn(exact_command, readme)
-        self.assertIn(exact_command, portable_skill)
         self.assertIn(f'argument-hint: "<rough software goal>"', start_skill)
+        repository_root = PLUGIN_ROOT.parents[1]
+        for path in (
+            repository_root / "README.md",
+            repository_root / "SKILL.md",
+        ):
+            if path.is_file():
+                self.assertIn(
+                    exact_command,
+                    path.read_text(encoding="utf-8"),
+                )
 
     def test_configure_and_doctor_cover_check_suite_and_runtime_restrictions(self) -> None:
         configure = (PLUGIN_ROOT / "bin" / "router-configure").read_text(
@@ -371,10 +430,15 @@ class DocumentationTests(unittest.TestCase):
         doctor = (PLUGIN_ROOT / "bin" / "router-doctor").read_text(
             encoding="utf-8"
         )
+        check = (PLUGIN_ROOT / "bin" / "router-check").read_text(
+            encoding="utf-8"
+        )
         tool = "mcp__plugin_ai-router_ai-router__run_check_suite"
         self.assertIn(tool, configure)
         self.assertIn(tool, doctor)
         self.assertIn("Claude Workflow resume-deterministic templates", doctor)
+        self.assertIn('if [[ "$provider" == extra_litellm ]]', check)
+        self.assertIn('export NO_PROXY="$bypass"', check)
 
 
 class CompilePlanningWorkflowTests(unittest.TestCase):
@@ -503,6 +567,31 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
             route_plan = result["result"]["route_plan"]
             router_core.validate_plan(route_plan)
             self.assertLessEqual(len(route_plan["tasks"]), 2)
+            malformed_contract = json.loads(json.dumps(route_plan))
+            del malformed_contract["planning"]["architecture_contract"][
+                "architecture_envelope"
+            ]["invariants"]
+            with self.assertRaisesRegex(
+                router_core.PlanValidationError,
+                "architecture_envelope.invariants",
+            ):
+                router_core.validate_plan(malformed_contract)
+            oversized_wave = json.loads(json.dumps(route_plan))
+            oversized_wave["tasks"].extend(
+                [
+                    {
+                        **oversized_wave["tasks"][0],
+                        "id": f"extra-{index}",
+                        "dependencies": [],
+                    }
+                    for index in range(2)
+                ]
+            )
+            with self.assertRaisesRegex(
+                router_core.PlanValidationError,
+                "at most two tasks",
+            ):
+                router_core.validate_plan(oversized_wave)
             self.assertIn("corporate-minimax", route_plan["tasks"][0]["routes"])
             self.assertIn("minimax-m3", route_plan["tasks"][0]["routes"])
             self.assertIn("openrouter-deepseek", route_plan["tasks"][0]["verifier_routes"])
@@ -511,6 +600,175 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
                 600,
             )
             self.assertNotIn("routes", result["result"]["architecture_envelope"])
+
+    def test_locked_architecture_is_reused_without_another_macro_draft_or_grill(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            base_request = {
+                "session_id": "1" * 32,
+                "objective": "Implement a bounded feature across two waves",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 10,
+                    "candidate_checks": [],
+                },
+                "discovery_tasks": [],
+                "context": {},
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                initial = router_core.compile_planning_workflow(
+                    base_request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            initial_run = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    initial["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(initial_run.returncode, 0, initial_run.stderr)
+            initial_result = json.loads(initial_run.stdout)
+            contract = initial_result["result"]["route_plan"]["planning"][
+                "architecture_contract"
+            ]
+            self.assertEqual(initial_result["architecture_calls"], 1)
+            self.assertEqual(contract["status"], "LOCKED")
+
+            wave_request = {
+                **base_request,
+                "planning_mode": "wave",
+                "wave_index": 1,
+                "architecture_contract": contract,
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                wave = router_core.compile_planning_workflow(
+                    wave_request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            wave_run = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    wave["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(wave_run.returncode, 0, wave_run.stderr)
+            wave_result = json.loads(wave_run.stdout)
+            self.assertEqual(wave["planning_mode"], "wave")
+            self.assertEqual(wave_result["architecture_calls"], 0)
+            self.assertEqual(wave_result["macro_grill_calls"], 0)
+            self.assertNotIn("Architecture", wave_result["phases"])
+            self.assertNotIn("Architecture grill", wave_result["phases"])
+            self.assertEqual(
+                wave_result["result"]["route_plan"]["planning"][
+                    "architecture_contract"
+                ],
+                contract,
+            )
+            self.assertFalse(
+                wave_result["result"]["route_plan"]["planning"][
+                    "campaign_complete_after_wave"
+                ]
+            )
+
+    def test_amendment_changes_only_named_architecture_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            base_request = {
+                "session_id": "2" * 32,
+                "objective": "Implement a bounded feature across two waves",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 10,
+                    "candidate_checks": [],
+                },
+                "discovery_tasks": [],
+                "context": {},
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                initial = router_core.compile_planning_workflow(
+                    base_request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            initial_run = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    initial["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(initial_run.returncode, 0, initial_run.stderr)
+            initial_result = json.loads(initial_run.stdout)
+            original = initial_result["result"]["route_plan"]["planning"][
+                "architecture_contract"
+            ]
+            amendment_contract = json.loads(json.dumps(original))
+            amendment_contract["status"] = "AMENDMENT_REQUIRED"
+            amendment_contract["contradiction"] = {
+                "invariant": "mock invariant",
+                "evidence": ["runtime evidence falsified the invariant"],
+            }
+            request = {
+                **base_request,
+                "planning_mode": "amendment",
+                "wave_index": 1,
+                "architecture_contract": amendment_contract,
+                "calibration_evidence": amendment_contract["contradiction"],
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                compiled = router_core.compile_planning_workflow(
+                    request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    compiled["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            amended = result["result"]["route_plan"]["planning"][
+                "architecture_contract"
+            ]
+            self.assertEqual(compiled["planning_mode"], "amendment")
+            self.assertEqual(result["architecture_calls"], 1)
+            self.assertGreaterEqual(result["macro_grill_calls"], 1)
+            self.assertEqual(amended["version"], original["version"] + 1)
+            self.assertEqual(
+                amended["architecture_envelope"]["boundaries"],
+                original["architecture_envelope"]["boundaries"],
+            )
+            self.assertEqual(
+                amended["architecture_envelope"]["invariants"],
+                ["amended mock invariant"],
+            )
 
     def test_frontier_planning_uses_fable_codex_and_openrouter_roles(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -849,6 +1107,55 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
 
 
 class CompileWorkflowTests(unittest.TestCase):
+    def test_compiled_workers_receive_exact_repository_rules_and_receipt_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            (worktree / "src").mkdir()
+            (worktree / "tests").mkdir()
+            (worktree / "AGENTS.md").write_text(
+                "Mandatory rule: never use unwrap.\n",
+                encoding="utf-8",
+            )
+            plan = campaignize_plan(valid_plan(str(worktree)), complete=True)
+            plan = adaptive_context.attach_repository_context(plan)
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                prepared = router_core.prepare_plan(plan)
+                compiled = router_core.compile_workflow(
+                    prepared["plan_id"],
+                    PLUGIN_ROOT / "workflow" / "execute.template.js",
+                )
+            source = Path(compiled["script_path"]).read_text(encoding="utf-8")
+            self.assertIn("Mandatory rule: never use unwrap.", source)
+            self.assertIn("EXPECTED CONTEXT RECEIPT", source)
+            self.assertIn("hasValidContextReceipt", source)
+
+    def test_compile_rejects_repository_rules_changed_after_planning(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            (worktree / "src").mkdir()
+            (worktree / "tests").mkdir()
+            rule = worktree / "AGENTS.md"
+            rule.write_text("Original mandatory rule.\n", encoding="utf-8")
+            plan = campaignize_plan(valid_plan(str(worktree)), complete=True)
+            plan = adaptive_context.attach_repository_context(plan)
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                prepared = router_core.prepare_plan(plan)
+                rule.write_text("Changed mandatory rule.\n", encoding="utf-8")
+                with self.assertRaisesRegex(
+                    router_core.PlanValidationError,
+                    "changed after planning",
+                ):
+                    router_core.compile_workflow(
+                        prepared["plan_id"],
+                        PLUGIN_ROOT / "workflow" / "execute.template.js",
+                    )
+
     def test_prepares_and_compiles_private_script(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "state"
@@ -911,6 +1218,42 @@ class CompileWorkflowTests(unittest.TestCase):
             self.assertTrue(any("worker:implementation:minimax:a1" in label for label in labels))
             self.assertTrue(any("repair:implementation:corporate-pro:a2" in label for label in labels))
             self.assertTrue(any(label.startswith("calibrate:wave-") for label in labels))
+
+    def test_intermediate_wave_calibrates_without_claiming_campaign_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worktree = root / "repo"
+            worktree.mkdir()
+            plan = campaignize_plan(valid_plan(str(worktree)), complete=False)
+            plan["planning"]["future_milestones"] = [
+                "Select the next dependency boundary after calibration"
+            ]
+            plan = adaptive_context.attach_repository_context(plan)
+            script = self._compile(root / "state", plan)
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_workflow_runtime.mjs"),
+                    str(script),
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertEqual(result["result"]["status"], "WAVE_COMPLETE")
+            self.assertEqual(
+                result["result"]["next_milestones"],
+                plan["planning"]["future_milestones"],
+            )
+            self.assertTrue(
+                any(label.startswith("calibrate:wave-") for label in result["labels"])
+            )
+            self.assertFalse(
+                any(label.startswith("final-gate:") for label in result["labels"])
+            )
 
     def test_failed_deterministic_check_gets_strong_diagnosis_then_repair(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
