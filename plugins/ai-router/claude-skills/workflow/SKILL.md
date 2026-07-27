@@ -40,12 +40,14 @@ mismatched receipt.
 Call `compile_planning_workflow` with:
 
 - the session id, exact task, canonical worktree, and inspection result;
-- `discovery_tasks=[]` unless the supplied task lacks a fact required to make
-  its scope or oracle executable;
+- `discovery_tasks=[]` unless a specific scoped repository question is already
+  known. Strong/frontier planning automatically creates low-cost dependency
+  and test-inventory discovery when the list is empty; every automatic node
+  has one provider-independent strong fallback;
 - omit `routes` so the compiler selects independent corporate LiteLLM,
   MiniMax, direct DeepSeek, OpenRouter, Codex, and Claude roles from the
   locally classified tier, escalating visibly when evidence requires it;
-- use the default 180-second timeout for each external planning generation;
+- use the default 120-second timeout and twelve-call architecture-graph budget;
 - no paid planning budget unless already approved.
 
 Pass the complete `inspect_workspace` result directly as `inspection`; never

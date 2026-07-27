@@ -2,12 +2,39 @@
 
 Date: 2026-07-27
 
-Status: accepted design
+Status: implemented baseline in AI Router 0.10.0
 
 This design extends the `RepositoryContextContract`, routing, and failure
 behavior from `2026-07-25-persistent-architecture-contract.md`. It does not
 replace the persistent `ArchitectureContract`, rolling one-or-two-task waves,
 visible Claude Workflow agents, or the existing capability and effort tiers.
+
+## Implementation status
+
+AI Router 0.10.0 implements the failure-prevention path required by the
+observed workflow:
+
+- `inspect_workspace` returns a compact digest manifest and stores exact rule
+  text in a private versioned MCP artifact;
+- planning compilation hydrates that artifact and constructs one exact scoped
+  rule bundle per visible node, without duplicating the full inspection;
+- broad or strong work with no hand-authored discovery list automatically
+  creates low-cost scoped discovery agents;
+- final request envelopes are checked against conservative per-route token and
+  byte capacities before a model-backed call;
+- predictable and provider-reported context overflow is recoverable routing
+  evidence rather than model unavailability;
+- planning, failover, evidence, replan, and final-repair cycles have explicit
+  call-count bounds; and
+- thrown workflow-agent errors are converted to visible structured failure and
+  routed escalation instead of terminating the graph.
+
+The initial release uses conservative family fallbacks plus optional verified
+local overrides. Live provider metadata discovery, learned effective limits,
+cross-wave evidence caching, and multi-level semantic merge remain follow-up
+optimizations. They are not required for the reproduced 27-rule failure:
+the regression fixture now compiles into five scoped discovery prompts, each
+below 150 KB, while preserving every exact rule once in its applicable scope.
 
 ## Understanding summary
 
@@ -43,7 +70,7 @@ files. The main session worked around the failure by removing the full
 used `no-repository-context`. The workflow could start, but its agents no
 longer had the exact repository rules the router is required to enforce.
 
-The implementation currently has three related defects:
+The pre-0.10 implementation had three related defects:
 
 1. route records contain capability, provider, model, and effort but no
    context, input, output, or request-body capacity;

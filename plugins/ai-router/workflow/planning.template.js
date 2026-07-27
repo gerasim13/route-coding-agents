@@ -7,12 +7,14 @@ const PLANNING_MODE = SPEC.planning_mode || 'architecture'
 const REUSE_ARCHITECTURE = PLANNING_MODE === 'wave'
 const MAX_MACRO_ROUNDS = SPEC.planning_limits?.macro_rounds ?? 2
 const MAX_TACTICAL_CORRECTIONS = SPEC.planning_limits?.tactical_corrections ?? 1
-const MAX_PROVIDER_ATTEMPTS = (SPEC.planning_limits?.provider_failovers_per_node ?? 2) + 1
+const MAX_PROVIDER_ATTEMPTS = (SPEC.planning_limits?.provider_failovers_per_node ?? 1) + 1
 const EXTERNAL_NODE_TIMEOUT_SECONDS = Math.min(
-  SPEC.planning_limits?.external_node_timeout_seconds || 180,
+  SPEC.planning_limits?.external_node_timeout_seconds || 120,
   300,
 )
-const NATIVE_MAX_TURNS = SPEC.planning_limits?.native_max_turns ?? 12
+const NATIVE_MAX_TURNS = SPEC.planning_limits?.native_max_turns ?? 8
+const MAX_MODEL_CALLS = SPEC.planning_limits?.model_call_budget ?? 12
+let modelCallsUsed = 0
 const FINALIZING_PASS = SPEC.decision_policy === 'finalize_with_assumptions'
 const forcedAssumptions = []
 const DECISION_INSTRUCTION = FINALIZING_PASS
@@ -22,7 +24,15 @@ const DECISION_INSTRUCTION = FINALIZING_PASS
 const ROUTE_FIELDS = {
   route_status: {
     type: 'string',
-    enum: ['OK', 'UNAVAILABLE', 'TIMED_OUT', 'MALFORMED'],
+    enum: [
+      'OK',
+      'UNAVAILABLE',
+      'TIMED_OUT',
+      'MALFORMED',
+      'PREFLIGHT_OVERFLOW',
+      'PROVIDER_OVERFLOW',
+      'BUDGET_EXHAUSTED',
+    ],
   },
   route_error: { type: ['string', 'null'] },
 }
@@ -327,6 +337,33 @@ const REPOSITORY_CONTEXT = SPEC.inspection?.repository_context || {
   sources: [],
   rules_absent: true,
 }
+const {
+  repository_context: _repositoryContext,
+  repository_context_ref: _repositoryContextRef,
+  ...REPO_MAP
+} = SPEC.inspection || {}
+
+function repositoryContextForPaths(paths = ['.']) {
+  const normalized = paths
+    .filter((path) => typeof path === 'string' && path.trim())
+    .map((path) => path.replaceAll('\\', '/').replace(/^\.\/+|\/+$/g, '') || '.')
+  const sources = (REPOSITORY_CONTEXT.sources || []).filter((source) => {
+    const scope = String(source.scope || '.').replaceAll('\\', '/').replace(/\/+$/g, '') || '.'
+    if (scope === '.') return true
+    return normalized.some((path) =>
+      path !== '.' && (path === scope || path.startsWith(`${scope}/`))
+    )
+  })
+  return {
+    ...REPOSITORY_CONTEXT,
+    target_paths: normalized,
+    source_count: sources.length,
+    sources,
+    rules_absent: !sources.length,
+  }
+}
+
+const ROOT_REPOSITORY_CONTEXT = repositoryContextForPaths(['.'])
 
 function expectedContextReceipt(context = REPOSITORY_CONTEXT) {
   return {
@@ -351,15 +388,43 @@ function repositoryContextBlock(context = REPOSITORY_CONTEXT) {
   ].join('\n\n')
 }
 
-function withRepositoryContext(prompt) {
-  return `${repositoryContextBlock()}\n\n${prompt}`
+function withRepositoryContext(prompt, context = ROOT_REPOSITORY_CONTEXT) {
+  return `${repositoryContextBlock(context)}\n\n${prompt}`
 }
 
-function hasValidContextReceipt(result, context = REPOSITORY_CONTEXT) {
+function hasValidContextReceipt(result, context = ROOT_REPOSITORY_CONTEXT) {
   const expected = expectedContextReceipt(context)
   return result?.context_receipt?.manifest_digest === expected.manifest_digest &&
     JSON.stringify(result?.context_receipt?.rule_digests || []) ===
       JSON.stringify(expected.rule_digests)
+}
+
+function utf8Bytes(value) {
+  return new TextEncoder().encode(value).length
+}
+
+function routePreflight(route, prompt, schema, context) {
+  const capacity = SPEC.route_capacities?.[route]
+  if (!capacity) {
+    return {
+      fits: false,
+      reason: `capacity metadata is unavailable for ${route}`,
+    }
+  }
+  const contextualPrompt = withRepositoryContext(prompt, context)
+  const requestBytes = utf8Bytes(contextualPrompt) +
+    utf8Bytes(JSON.stringify(schema || {})) + 2000
+  const estimatedInputTokens = Math.ceil(requestBytes / 3)
+  const fits = estimatedInputTokens <= capacity.usable_input_tokens &&
+    requestBytes <= capacity.max_request_bytes
+  return {
+    fits,
+    request_bytes: requestBytes,
+    estimated_input_tokens: estimatedInputTokens,
+    usable_input_tokens: capacity.usable_input_tokens,
+    max_request_bytes: capacity.max_request_bytes,
+    capacity_source: capacity.source,
+  }
 }
 
 function delegationArgs(route, role, taskId, prompt) {
@@ -385,7 +450,7 @@ async function runExternal(route, role, taskId, prompt, label, phaseName, schema
     'Do not inspect the repository, solve the task, retry, or call another model yourself.',
     'Map a valid delegated JSON object faithfully into the requested schema.',
     'Set route_status=OK and route_error=null only for a valid completed delegated result.',
-    'For unavailable, timed-out, or malformed delegated output, preserve the failure using route_status=UNAVAILABLE, TIMED_OUT, or MALFORMED and put the exact compact cause in route_error.',
+    'For unavailable, timed-out, malformed, or context-overflow delegated output, preserve the failure using route_status=UNAVAILABLE, TIMED_OUT, MALFORMED, PREFLIGHT_OVERFLOW, or PROVIDER_OVERFLOW and put the exact compact cause in route_error.',
     '',
     JSON.stringify(args),
   ].join('\n')
@@ -421,32 +486,96 @@ async function runNative(route, prompt, label, phaseName, schema, agentType = 'a
   )
 }
 
-async function runRouted(route, role, taskId, prompt, label, phaseName, schema) {
-  const contextualPrompt = withRepositoryContext(prompt)
+async function runRouted(
+  route,
+  role,
+  taskId,
+  prompt,
+  label,
+  phaseName,
+  schema,
+  context = ROOT_REPOSITORY_CONTEXT,
+) {
+  const contextualPrompt = withRepositoryContext(prompt, context)
   return isNative(route)
     ? runNative(route, contextualPrompt, label, phaseName, schema)
     : runExternal(route, role, taskId, contextualPrompt, label, phaseName, schema)
 }
 
-async function runRoutedPool(routes, role, taskId, prompt, label, phaseName, schema) {
+async function runRoutedPool(
+  routes,
+  role,
+  taskId,
+  prompt,
+  label,
+  phaseName,
+  schema,
+  context = ROOT_REPOSITORY_CONTEXT,
+) {
   let last = null
-  const uniqueRoutes = [...new Set(routes)].slice(0, MAX_PROVIDER_ATTEMPTS)
+  let actualAttempts = 0
+  const overflows = []
+  const uniqueRoutes = [...new Set(routes)]
   for (let index = 0; index < uniqueRoutes.length; index += 1) {
     const route = uniqueRoutes[index]
-    const result = await runRouted(
-      route,
-      role,
-      taskId,
-      prompt,
-      `${label}:${route}:f${index + 1}`,
-      phaseName,
-      schema,
-    )
+    const preflight = routePreflight(route, prompt, schema, context)
+    if (!preflight.fits) {
+      overflows.push({ route, ...preflight })
+      continue
+    }
+    if (actualAttempts >= MAX_PROVIDER_ATTEMPTS) break
+    if (modelCallsUsed >= MAX_MODEL_CALLS) {
+      return {
+        route,
+        result: {
+          route_status: 'BUDGET_EXHAUSTED',
+          route_error: (
+            `BUDGET_EXHAUSTED:planning model-call budget exhausted after ${modelCallsUsed} calls; ` +
+            'continue from the best current evidence instead of opening another planning loop'
+          ),
+          context_receipt: expectedContextReceipt(context),
+        },
+      }
+    }
+    modelCallsUsed += 1
+    actualAttempts += 1
+    let result
+    try {
+      result = await runRouted(
+        route,
+        role,
+        taskId,
+        prompt,
+        `${label}:${route}:f${index + 1}`,
+        phaseName,
+        schema,
+        context,
+      )
+    } catch (error) {
+      result = {
+        route_status: 'MALFORMED',
+        route_error: `AGENT_RUNTIME_ERROR:${String(error)}`,
+        context_receipt: expectedContextReceipt(context),
+      }
+    }
     last = { route, result }
-    if (result?.route_status === 'OK' && hasValidContextReceipt(result)) return last
+    if (
+      result?.route_status === 'OK' &&
+      hasValidContextReceipt(result, context)
+    ) return last
     if (result?.route_status === 'OK') {
       result.route_status = 'MALFORMED'
       result.route_error = 'repository context receipt is missing or mismatched'
+    }
+  }
+  if (!last && overflows.length) {
+    return {
+      route: overflows[0].route,
+      result: {
+        route_status: 'PREFLIGHT_OVERFLOW',
+        route_error: `no adequate route fits this scoped request: ${JSON.stringify(overflows)}`,
+        context_receipt: expectedContextReceipt(context),
+      },
     }
   }
   return last || { route: uniqueRoutes[0], result: null }
@@ -565,20 +694,23 @@ async function runDiscovery() {
       'Perform one bounded read-only repository discovery task.',
       `Goal: ${SPEC.objective}`,
       `Discovery objective: ${task.objective}`,
-      `Local inspection: ${JSON.stringify(SPEC.inspection)}`,
+      `Allowed repository paths: ${(task.allowed_paths || ['.']).join(', ')}`,
+      `Local inspection: ${JSON.stringify(REPO_MAP)}`,
       `Persisted user/context evidence: ${JSON.stringify(SPEC.context)}`,
       'Return only evidence that changes architecture, scope, tests, routing, or risk.',
+      'Inspect only the allowed repository paths. For allowed path ".", obey the objective\'s explicit root-only boundary and do not descend into nested rule scopes.',
       'Do not write an implementation plan.',
       DECISION_INSTRUCTION,
     ].join('\n\n')
     const routed = await runRoutedPool(
       task.routes,
-      'discovery',
+      task.role || 'discovery',
       task.id,
       prompt,
       `discover:${task.id}`,
       'Discover',
       DISCOVERY_SCHEMA,
+      repositoryContextForPaths(task.allowed_paths || ['.']),
     )
     return { route: routed.route, ...routed.result }
   })
@@ -591,7 +723,7 @@ async function runArchitecture(discovery, correctionEvidence, round, tier) {
     `Planning mode: ${PLANNING_MODE}`,
     `Original goal: ${SPEC.objective}`,
     `Working directory: ${SPEC.working_directory}`,
-    `Local inspection: ${JSON.stringify(SPEC.inspection)}`,
+    `Local inspection: ${JSON.stringify(REPO_MAP)}`,
     `Discovery evidence: ${JSON.stringify(discovery)}`,
     `Persisted user/context evidence: ${JSON.stringify(SPEC.context)}`,
     PLANNING_MODE === 'amendment'
@@ -689,7 +821,7 @@ async function runMacroGrill(architecture, riskLevel, round) {
     const prompt = [
       `Act as the ${assignment.role} in a macro architecture grill.`,
       `Original goal: ${SPEC.objective}`,
-      `Repository evidence: ${JSON.stringify({ inspection: SPEC.inspection, context: SPEC.context })}`,
+      `Repository evidence: ${JSON.stringify({ inspection: REPO_MAP, context: SPEC.context })}`,
       `Architecture envelope: ${JSON.stringify(architecture.architecture_envelope)}`,
       'You intentionally do not receive a tactical RoutePlan.',
       'Try to prove fatal contradictions in ownership, state lifecycle, data flow, dependency direction, public or persistence contracts, concurrency, migration, rollback, or implementability.',
@@ -940,12 +1072,22 @@ function buildRoutePlan(
     workflow_id: `workflow-${SPEC.session_id.slice(0, 12)}`,
     objective: draft.execution_objective,
     working_directory: SPEC.working_directory,
+    route_capacities: SPEC.route_capacities,
+    execution_limits: {
+      evidence_failovers: 1,
+      frontier_replan_cycles: 3,
+      final_gate_repair_cycles: 3,
+    },
     planning: {
       mode: 'adaptive',
       campaign_mode: PLANNING_MODE,
       workflow_protocol_version: SPEC.workflow_protocol_version,
       session_id: SPEC.session_id,
       discovery_performed: SPEC.discovery_tasks.length > 0,
+      discovery_agent_count: SPEC.discovery_tasks.length,
+      automatic_discovery: SPEC.automatic_discovery === true,
+      planning_model_calls_used: modelCallsUsed,
+      planning_model_call_budget: MAX_MODEL_CALLS,
       planner_route: architecturePlannerRoute,
       critic_route: criticRoute,
       critic_verdict: 'PASS',

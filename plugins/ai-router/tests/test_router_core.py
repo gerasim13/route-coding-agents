@@ -385,6 +385,10 @@ class PlanValidationTests(unittest.TestCase):
         summary = router_core.plan_summary(valid_plan(self.directory), "plan-id")
         first_worker = summary["tasks"][0]["worker_ladder"][0]
         self.assertEqual(first_worker["alias"], "minimax")
+        self.assertGreater(
+            first_worker["capacity"]["usable_input_tokens"],
+            0,
+        )
         first_verifier = summary["tasks"][0]["verifier_ladder"][0]
         self.assertEqual(first_verifier["model"], "gpt-5.6-luna")
         self.assertEqual(first_verifier["effort"], "low")
@@ -437,6 +441,11 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn(tool, configure)
         self.assertIn(tool, doctor)
         self.assertIn("Claude Workflow resume-deterministic templates", doctor)
+        self.assertIn(
+            '.matcher == "Workflow|mcp__plugin_ai-router_ai-router__delegate"',
+            doctor,
+        )
+        self.assertIn("AI Router local model-capacity catalog", doctor)
         self.assertIn('if [[ "$provider" == extra_litellm ]]', check)
         self.assertIn('export NO_PROXY="$bypass"', check)
 
@@ -534,10 +543,12 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
             self.assertNotIn("Math.random(", source)
             self.assertNotIn("setTimeout(", source)
             self.assertIn(
-                "const NATIVE_MAX_TURNS = SPEC.planning_limits?.native_max_turns ?? 12",
+                "const NATIVE_MAX_TURNS = SPEC.planning_limits?.native_max_turns ?? 8",
                 source,
             )
-            self.assertIn('"native_max_turns":12', source)
+            self.assertIn('"native_max_turns":8', source)
+            self.assertIn('"model_call_budget":12', source)
+            self.assertIn('"provider_failovers_per_node":1', source)
             self.assertIn("reserve the remaining turns for the structured result", source)
             self.assertIn("external_node_timeout_seconds", source)
             checked = subprocess.run(
@@ -626,6 +637,396 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
                 600,
             )
             self.assertNotIn("routes", result["result"]["architecture_envelope"])
+
+    def test_strong_planning_automatically_routes_discovery_to_low_cost_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            request = {
+                "session_id": "8" * 32,
+                "objective": "Implement a bounded multi-file feature",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 100,
+                    "changed_file_count": 2,
+                    "candidate_checks": [],
+                },
+                "discovery_tasks": [],
+                "context": {},
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                normalized = router_core.validate_planning_request(request)
+                for task in normalized["discovery_tasks"]:
+                    self.assertEqual(len(task["routes"]), 2)
+                    primary, escalation = task["routes"]
+                    self.assertEqual(router_core.ROUTES[primary].capability, 1)
+                    self.assertGreaterEqual(
+                        router_core.ROUTES[escalation].capability,
+                        2,
+                    )
+                    self.assertNotEqual(
+                        router_core.ROUTES[primary].provider,
+                        router_core.ROUTES[escalation].provider,
+                    )
+                compiled = router_core.compile_planning_workflow(
+                    request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    compiled["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            discovery_labels = [
+                label
+                for label in result["labels"]
+                if label.startswith("discover:")
+            ]
+            self.assertEqual(len(discovery_labels), 2)
+            self.assertTrue(
+                all(
+                    any(
+                        route in label
+                        for route in (
+                            "corporate-flash",
+                            "minimax-fast",
+                            "openrouter-cheap",
+                            "cheap",
+                            "codex-luna",
+                        )
+                    )
+                    for label in discovery_labels
+                )
+            )
+            self.assertFalse(
+                any(
+                    "claude-best" in label or "codex-sol" in label
+                    for label in discovery_labels
+                )
+            )
+
+    def test_planning_prompts_scope_rules_and_insert_each_rule_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            request = {
+                "session_id": "7" * 32,
+                "objective": "Implement a bounded multi-file feature",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 100,
+                    "changed_file_count": 2,
+                    "candidate_checks": [],
+                    "repository_context": {
+                        "schema_version": 1,
+                        "manifest_digest": "context-digest",
+                        "sources": [
+                            {
+                                "path": "AGENTS.md",
+                                "scope": ".",
+                                "precedence": 0,
+                                "sha256": "root-digest",
+                                "content": "ROOT_RULE_EXACT",
+                            },
+                            {
+                                "path": "crate/AGENTS.md",
+                                "scope": "crate",
+                                "precedence": 1,
+                                "sha256": "crate-digest",
+                                "content": "CRATE_RULE_EXACT",
+                            },
+                        ],
+                        "rules_absent": False,
+                    },
+                },
+                "discovery_tasks": [
+                    {
+                        "id": "crate-scope",
+                        "role": "dependency-mapper",
+                        "objective": "Inspect the crate boundary",
+                        "allowed_paths": ["crate/src"],
+                    }
+                ],
+                "context": {},
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                compiled = router_core.compile_planning_workflow(
+                    request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    compiled["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            discovery_prompt = next(
+                item["prompt"]
+                for item in result["prompts"]
+                if item["label"].startswith("discover:crate-scope:")
+            )
+            architecture_prompt = next(
+                item["prompt"]
+                for item in result["prompts"]
+                if item["label"].startswith("architecture:")
+            )
+            self.assertEqual(discovery_prompt.count("ROOT_RULE_EXACT"), 1)
+            self.assertEqual(discovery_prompt.count("CRATE_RULE_EXACT"), 1)
+            self.assertEqual(architecture_prompt.count("ROOT_RULE_EXACT"), 1)
+            self.assertNotIn("CRATE_RULE_EXACT", architecture_prompt)
+
+    def test_planning_model_call_budget_stops_retry_expansion(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            request = {
+                "session_id": "6" * 32,
+                "objective": "Implement a bounded multi-file feature",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 100,
+                    "changed_file_count": 2,
+                    "candidate_checks": [],
+                },
+                "discovery_tasks": [],
+                "context": {},
+                "planning_model_call_budget": 4,
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                compiled = router_core.compile_planning_workflow(
+                    request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    compiled["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertEqual(result["result"]["status"], "BLOCKED")
+            self.assertIn(
+                "BUDGET_EXHAUSTED",
+                result["result"]["blocker"],
+            )
+            self.assertEqual(len(result["labels"]), 4)
+
+    def test_planning_agent_exception_becomes_visible_failover_not_graph_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            request = {
+                "session_id": "3" * 32,
+                "objective": "Implement a bounded multi-file feature",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 100,
+                    "changed_file_count": 2,
+                    "candidate_checks": [],
+                },
+                "discovery_tasks": [],
+                "context": {},
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                compiled = router_core.compile_planning_workflow(
+                    request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    compiled["script_path"],
+                    "provider-agent-throws",
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertEqual(result["result"]["status"], "PLAN_READY")
+            root_discovery = [
+                label
+                for label in result["labels"]
+                if label.startswith("discover:root-contracts:")
+            ]
+            self.assertEqual(len(root_discovery), 2)
+            self.assertIn(":corporate-flash:f1", root_discovery[0])
+            self.assertIn(":minimax-m3:f2", root_discovery[1])
+
+    def test_planning_skips_a_healthy_route_when_scoped_prompt_cannot_fit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            config = root / "providers.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "model_capacities": {
+                            "corporate-minimax": {
+                                "context_window_tokens": 10_000,
+                                "max_input_tokens": 5_000,
+                                "max_output_tokens": 1_000,
+                                "max_request_bytes": 2_500,
+                                "safety_margin": 0.5,
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            request = {
+                "session_id": "5" * 32,
+                "objective": "Implement a bounded multi-file feature",
+                "working_directory": str(worktree),
+                "inspection": {
+                    "worktree": str(worktree.resolve()),
+                    "tracked_file_count": 100,
+                    "changed_file_count": 2,
+                    "candidate_checks": [],
+                },
+                "discovery_tasks": [],
+                "context": {},
+            }
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "AI_ROUTER_STATE_DIR": str(state),
+                    "AI_ROUTER_PRIVATE_CONFIG": str(config),
+                },
+            ):
+                compiled = router_core.compile_planning_workflow(
+                    request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    compiled["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            architecture_labels = [
+                label
+                for label in result["labels"]
+                if label.startswith("architecture:")
+            ]
+            self.assertEqual(len(architecture_labels), 1)
+            self.assertIn(":minimax-m3:", architecture_labels[0])
+            self.assertNotIn(":corporate-minimax:", architecture_labels[0])
+
+    def test_large_rule_manifest_compiles_into_bounded_scoped_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            worktree.mkdir()
+            for index in range(27):
+                scope = worktree / f"crate-{index:02d}"
+                scope.mkdir()
+                (scope / "AGENTS.md").write_text(
+                    f"SCOPED_RULE_{index:02d}\n" + ("x" * 10_000),
+                    encoding="utf-8",
+                )
+            inspection = adaptive_context.inspect_workspace(
+                str(worktree),
+                state,
+            )
+            self.assertNotIn("repository_context", inspection)
+            self.assertLess(
+                len(json.dumps(inspection, ensure_ascii=False).encode("utf-8")),
+                64_000,
+            )
+            hydrated = adaptive_context.hydrate_inspection_repository_context(
+                inspection,
+                state,
+            )
+            request = {
+                "session_id": "4" * 32,
+                "objective": "Analyze the repository architecture and migration protocol",
+                "working_directory": str(worktree),
+                "inspection": hydrated,
+                "discovery_tasks": [],
+                "context": {},
+            }
+            with mock.patch.dict(os.environ, {"AI_ROUTER_STATE_DIR": str(state)}):
+                compiled = router_core.compile_planning_workflow(
+                    request,
+                    PLUGIN_ROOT / "workflow" / "planning.template.js",
+                )
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_planning_runtime.mjs"),
+                    compiled["script_path"],
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertEqual(result["result"]["status"], "PLAN_READY")
+            discovery_prompts = [
+                item["prompt"]
+                for item in result["prompts"]
+                if item["label"].startswith("discover:")
+            ]
+            self.assertEqual(len(discovery_prompts), 5)
+            self.assertLess(
+                max(len(prompt.encode("utf-8")) for prompt in discovery_prompts),
+                150_000,
+            )
+            for index in range(27):
+                marker = f"SCOPED_RULE_{index:02d}"
+                self.assertEqual(
+                    sum(prompt.count(marker) for prompt in discovery_prompts),
+                    1,
+                )
 
     def test_locked_architecture_is_reused_without_another_macro_draft_or_grill(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1205,6 +1606,9 @@ class CompileWorkflowTests(unittest.TestCase):
             self.assertNotIn("new Date(", source)
             self.assertNotIn("Math.random(", source)
             self.assertNotIn("setTimeout(", source)
+            self.assertNotIn("while (true)", source)
+            self.assertIn("MAX_FRONTIER_REPLAN_CYCLES", source)
+            self.assertIn("MAX_FINAL_GATE_REPAIR_CYCLES", source)
             self.assertNotIn("first_non_green: { anyOf:", source)
             self.assertIn("failure_signature: 'check-suite-wrapper-error'", source)
             calibration_start = source.index("async function runNativeCalibration")
@@ -1244,6 +1648,88 @@ class CompileWorkflowTests(unittest.TestCase):
             self.assertTrue(any("worker:implementation:minimax:a1" in label for label in labels))
             self.assertTrue(any("repair:implementation:corporate-pro:a2" in label for label in labels))
             self.assertTrue(any(label.startswith("calibrate:wave-") for label in labels))
+
+    def test_execution_skips_worker_route_that_cannot_fit_task_context(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worktree = root / "repo"
+            worktree.mkdir()
+            plan = valid_plan(str(worktree))
+            plan["route_capacities"] = {
+                alias: router_core.model_capacity(alias)
+                for alias in router_core.ROUTES
+            }
+            plan["route_capacities"]["minimax"] = {
+                **plan["route_capacities"]["minimax"],
+                "usable_input_tokens": 100,
+                "max_request_bytes": 500,
+            }
+            plan["execution_limits"] = {
+                "evidence_failovers": 1,
+                "frontier_replan_cycles": 3,
+                "final_gate_repair_cycles": 3,
+            }
+            script = self._compile(root / "state", plan)
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_workflow_runtime.mjs"),
+                    str(script),
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertEqual(result["result"]["status"], "VERIFIED")
+            labels = result["labels"]
+            self.assertFalse(
+                any("worker:implementation:minimax:" in label for label in labels)
+            )
+            self.assertTrue(
+                any(
+                    "repair:implementation:corporate-pro:a2" in label
+                    for label in labels
+                )
+            )
+
+    def test_execution_agent_exception_escalates_without_crashing_graph(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worktree = root / "repo"
+            worktree.mkdir()
+            plan = valid_plan(str(worktree))
+            script = self._compile(root / "state", plan)
+            completed = subprocess.run(
+                [
+                    "node",
+                    str(PLUGIN_ROOT / "tests" / "mock_workflow_runtime.mjs"),
+                    str(script),
+                    "worker-agent-throws",
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertEqual(result["result"]["status"], "VERIFIED")
+            labels = result["labels"]
+            self.assertTrue(
+                any(
+                    label.startswith("log-summarizer:implementation:")
+                    for label in labels
+                )
+            )
+            self.assertTrue(
+                any(
+                    "repair:implementation:corporate-pro:a2" in label
+                    for label in labels
+                )
+            )
 
     def test_intermediate_wave_calibrates_without_claiming_campaign_verified(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1465,6 +1951,93 @@ class CompileWorkflowTests(unittest.TestCase):
             self.assertFalse(any("final-repair" in label for label in result["labels"]))
 
 
+class ContextCapacityTests(unittest.TestCase):
+    def test_explicit_capacity_override_controls_local_preflight(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "providers.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "model_capacities": {
+                            "cheap": {
+                                "context_window_tokens": 10_000,
+                                "max_input_tokens": 5_000,
+                                "max_output_tokens": 1_000,
+                                "max_request_bytes": 2_500,
+                                "safety_margin": 0.5,
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {"AI_ROUTER_PRIVATE_CONFIG": str(config)},
+            ):
+                capacity = router_core.model_capacity("cheap")
+                small = router_core.request_preflight("cheap", "small")
+                large = router_core.request_preflight("cheap", "x" * 2_000)
+
+            self.assertEqual(capacity["source"], "verified-explicit-override")
+            self.assertTrue(small["fits"])
+            self.assertFalse(large["fits"])
+            self.assertFalse(large["byte_fit"])
+
+    def test_delegate_preflight_overflow_does_not_call_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "providers.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "model_capacities": {
+                            "cheap": {
+                                "context_window_tokens": 10_000,
+                                "max_input_tokens": 5_000,
+                                "max_output_tokens": 1_000,
+                                "max_request_bytes": 2_500,
+                                "safety_margin": 0.5,
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            worktree = root / "repo"
+            worktree.mkdir()
+            store = router_core.UsageStore(root / "state")
+            arguments = {
+                "workflow_id": "workflow-1",
+                "task_id": "task-1",
+                "role": "discovery",
+                "route": "cheap",
+                "profile": "review",
+                "working_directory": str(worktree),
+                "prompt": "x" * 2_000,
+                "timeout_seconds": 30,
+            }
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"AI_ROUTER_PRIVATE_CONFIG": str(config)},
+                ),
+                mock.patch.object(router_core, "health") as health_check,
+            ):
+                result = router_core.run_delegate(arguments, PLUGIN_ROOT, store)
+
+            self.assertEqual(result["status"], "context_overflow")
+            self.assertEqual(
+                result["overflow_classification"],
+                "PREFLIGHT_OVERFLOW",
+            )
+            health_check.assert_not_called()
+            self.assertNotIn(
+                arguments["prompt"],
+                store.path.read_text(encoding="utf-8"),
+            )
+
+
 class ParserTests(unittest.TestCase):
     def test_parses_codex_jsonl(self) -> None:
         stdout = "\n".join(
@@ -1567,6 +2140,11 @@ class UsageAndDelegateTests(unittest.TestCase):
             aggregate = store.aggregate("day", "workflow-1")
             self.assertEqual(aggregate["external_calls"], 1)
             self.assertEqual(aggregate["usage"]["input_tokens"], 12)
+            self.assertGreater(aggregate["context"]["prompt_bytes"], 0)
+            self.assertGreater(
+                aggregate["context"]["estimated_input_tokens"],
+                0,
+            )
             self.assertAlmostEqual(aggregate["known_external_cost_usd"], 0.02)
             self.assertEqual(aggregate["by_role"]["worker"]["calls"], 1)
             self.assertEqual(aggregate["by_provider"]["deepseek"]["calls"], 1)
@@ -1702,6 +2280,123 @@ class McpProtocolTests(unittest.TestCase):
         self.assertIn("plan-griller", delegate_role_enum)
         self.assertIn("calibrator", delegate_role_enum)
         self.assertIn("GRILLING", checkpoint_state_enum)
+
+    def test_server_keeps_exact_rules_private_until_scoped_compilation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            worktree = root / "repo"
+            nested = worktree / "crates" / "audio"
+            nested.mkdir(parents=True)
+            (worktree / "AGENTS.md").write_text(
+                "ROOT_RULE: all checks must stay green\n",
+                encoding="utf-8",
+            )
+            (nested / "AGENTS.md").write_text(
+                "AUDIO_RULE: preserve realtime safety\n",
+                encoding="utf-8",
+            )
+            (nested / "lib.rs").write_text("pub fn render() {}\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["AI_ROUTER_STATE_DIR"] = str(state)
+            process = subprocess.Popen(
+                [sys.executable, str(PLUGIN_ROOT / "mcp-server" / "server.py")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            assert process.stdin and process.stdout
+
+            def call(request_id: int, method: str, params: dict) -> dict:
+                process.stdin.write(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "method": method,
+                            "params": params,
+                        }
+                    )
+                    + "\n"
+                )
+                process.stdin.flush()
+                return json.loads(process.stdout.readline())
+
+            try:
+                initialized = call(
+                    1,
+                    "initialize",
+                    {"protocolVersion": "2024-11-05"},
+                )
+                self.assertEqual(
+                    initialized["result"]["serverInfo"]["version"],
+                    "0.10.0",
+                )
+                started = call(
+                    2,
+                    "tools/call",
+                    {
+                        "name": "start_session",
+                        "arguments": {
+                            "objective": "Refactor the audio boundary safely",
+                            "working_directory": str(worktree),
+                        },
+                    },
+                )
+                session_id = started["result"]["structuredContent"]["session_id"]
+                inspected = call(
+                    3,
+                    "tools/call",
+                    {
+                        "name": "inspect_workspace",
+                        "arguments": {"working_directory": str(worktree)},
+                    },
+                )
+                inspection = inspected["result"]["structuredContent"]
+                self.assertNotIn("repository_context", inspection)
+                self.assertEqual(
+                    inspection["repository_rule_manifest"]["source_count"],
+                    2,
+                )
+                self.assertNotIn(
+                    "ROOT_RULE",
+                    json.dumps(inspection, ensure_ascii=False),
+                )
+                compiled = call(
+                    4,
+                    "tools/call",
+                    {
+                        "name": "compile_planning_workflow",
+                        "arguments": {
+                            "request": {
+                                "session_id": session_id,
+                                "objective": "Refactor the audio boundary safely",
+                                "working_directory": str(worktree),
+                                "inspection": inspection,
+                                "discovery_tasks": [],
+                                "context": {},
+                            }
+                        },
+                    },
+                )
+                self.assertNotIn("error", compiled)
+                result = compiled["result"]["structuredContent"]
+                self.assertEqual(
+                    result["protocol_version"],
+                    router_core.WORKFLOW_PROTOCOL_VERSION,
+                )
+                script = Path(result["script_path"]).read_text(encoding="utf-8")
+                self.assertIn("ROOT_RULE: all checks must stay green", script)
+                self.assertIn("AUDIO_RULE: preserve realtime safety", script)
+            finally:
+                process.stdin.close()
+                process.terminate()
+                process.wait(timeout=5)
+                assert process.stdout and process.stderr
+                process.stdout.close()
+                process.stderr.close()
 
 
 class AgentManifestTests(unittest.TestCase):

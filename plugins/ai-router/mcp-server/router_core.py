@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
 
-WORKFLOW_PROTOCOL_VERSION = 12
+WORKFLOW_PROTOCOL_VERSION = 13
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,17 @@ class Route:
     native: bool = False
     model: str | None = None
     effort: str | None = None
+
+
+@dataclass(frozen=True)
+class ModelCapacity:
+    context_window_tokens: int
+    max_input_tokens: int
+    max_output_tokens: int
+    max_request_bytes: int
+    safety_margin: float
+    source: str
+    confidence: str
 
 
 ROUTES: dict[str, Route] = {
@@ -169,6 +180,47 @@ DEFAULT_DISCOVERY_ROUTES = [
     "cheap",
     "codex-luna",
 ]
+DISCOVERY_ESCALATION_ROUTES = [
+    "corporate-pro",
+    "minimax-m3",
+    "openrouter-deepseek",
+    "deepseek-pro",
+    "codex-terra",
+    "claude-sonnet",
+]
+DEFAULT_EXTERNAL_CAPACITY = ModelCapacity(
+    context_window_tokens=64_000,
+    max_input_tokens=48_000,
+    max_output_tokens=8_000,
+    max_request_bytes=750_000,
+    safety_margin=0.75,
+    source="conservative-provider-family-fallback",
+    confidence="low",
+)
+DEFAULT_SUBSCRIPTION_CAPACITY = ModelCapacity(
+    context_window_tokens=128_000,
+    max_input_tokens=96_000,
+    max_output_tokens=16_000,
+    max_request_bytes=1_000_000,
+    safety_margin=0.75,
+    source="conservative-subscription-family-fallback",
+    confidence="low",
+)
+DEFAULT_LONG_CONTEXT_CAPACITY = ModelCapacity(
+    context_window_tokens=200_000,
+    max_input_tokens=160_000,
+    max_output_tokens=16_000,
+    max_request_bytes=1_500_000,
+    safety_margin=0.75,
+    source="conservative-long-context-fallback",
+    confidence="low",
+)
+CONTEXT_OVERFLOW_RE = re.compile(
+    r"(?:maximum context|context (?:length|window)|too many (?:input )?tokens|"
+    r"prompt (?:is )?too (?:large|long)|input token limit|request too large)",
+    re.IGNORECASE,
+)
+AUTOMATIC_DISCOVERY_RULE_BUDGET_BYTES = 90_000
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SECRET_PATH_RE = re.compile(r"(^|/)(\.env(?:\..*)?|[^/]*(?:credential|secret)[^/]*)($|/)", re.IGNORECASE)
 GLOBAL_CLEAN_CHECK_RE = re.compile(
@@ -212,6 +264,90 @@ class PlanValidationError(ValueError):
     def __init__(self, errors: list[str]):
         self.errors = errors
         super().__init__("; ".join(errors))
+
+
+def _automatic_discovery_tasks(
+    inspection: dict[str, Any],
+    planning_mode: str,
+) -> list[dict[str, Any]]:
+    if planning_mode == "wave":
+        return [
+            {
+                "id": "wave-evidence",
+                "role": "dependency-mapper",
+                "objective": (
+                    "Collect only changed root-level evidence needed to choose "
+                    "the next one or two dependency-ready tasks; do not descend "
+                    "into a nested rule scope"
+                ),
+                "allowed_paths": ["."],
+            }
+        ]
+    context = inspection.get("repository_context")
+    sources = context.get("sources") if isinstance(context, dict) else []
+    scope_bytes: dict[str, int] = {}
+    if isinstance(sources, list):
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            scope = str(source.get("scope") or ".")
+            if scope == ".":
+                continue
+            scope_bytes[scope] = scope_bytes.get(scope, 0) + len(
+                str(source.get("content") or "").encode("utf-8")
+            )
+    tasks: list[dict[str, Any]] = [
+        {
+            "id": "root-contracts",
+            "role": "dependency-mapper",
+            "objective": (
+                "Map only root-level ownership, dependency direction, lifecycle, "
+                "test entry points, and contract evidence that could invalidate "
+                "the macro architecture; do not descend into a nested rule scope"
+            ),
+            "allowed_paths": ["."],
+        }
+    ]
+    if not scope_bytes:
+        tasks.append(
+            {
+                "id": "test-inventory",
+                "role": "test-inventory",
+                "objective": (
+                    "Map relevant test oracles, affected checks, and the "
+                    "zero-tolerance regression boundary without running tests"
+                ),
+                "allowed_paths": ["."],
+            }
+        )
+        return tasks
+    groups: list[list[str]] = []
+    current: list[str] = []
+    current_bytes = 0
+    for scope, size in sorted(scope_bytes.items()):
+        if current and current_bytes + size > AUTOMATIC_DISCOVERY_RULE_BUDGET_BYTES:
+            groups.append(current)
+            current = []
+            current_bytes = 0
+        current.append(scope)
+        current_bytes += size
+    if current:
+        groups.append(current)
+    for index, scopes in enumerate(groups, start=1):
+        tasks.append(
+            {
+                "id": f"scoped-evidence-{index}",
+                "role": "discovery",
+                "objective": (
+                    "Within only the listed rule scopes, map ownership, "
+                    "dependencies, relevant test oracles, and evidence that could "
+                    "invalidate the macro architecture. Preserve path provenance "
+                    "and do not inspect outside the allowed scopes"
+                ),
+                "allowed_paths": scopes,
+            }
+        )
+    return tasks
 
 
 def _string_list(value: Any, field: str, errors: list[str], *, allow_empty: bool = True) -> list[str]:
@@ -402,6 +538,49 @@ def validate_plan(plan: Any, *, check_directory: bool = True) -> dict[str, Any]:
         errors.append("working_directory must be an absolute path")
     elif check_directory and not os.path.isdir(working_directory):
         errors.append("working_directory must exist")
+
+    route_capacities = plan.get("route_capacities", {})
+    if route_capacities:
+        if not isinstance(route_capacities, dict):
+            errors.append("route_capacities must be an object")
+        else:
+            for alias, capacity in route_capacities.items():
+                if alias not in ROUTES or not isinstance(capacity, dict):
+                    errors.append(f"route_capacities.{alias} is invalid")
+                    continue
+                for field in (
+                    "usable_input_tokens",
+                    "max_request_bytes",
+                    "max_output_tokens",
+                ):
+                    value = capacity.get(field)
+                    if (
+                        not isinstance(value, int)
+                        or isinstance(value, bool)
+                        or value <= 0
+                    ):
+                        errors.append(
+                            f"route_capacities.{alias}.{field} must be positive"
+                        )
+    execution_limits = plan.get("execution_limits", {})
+    if execution_limits:
+        if not isinstance(execution_limits, dict):
+            errors.append("execution_limits must be an object")
+        else:
+            for field in (
+                "evidence_failovers",
+                "frontier_replan_cycles",
+                "final_gate_repair_cycles",
+            ):
+                value = execution_limits.get(field)
+                if (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)
+                    or not 1 <= value <= 10
+                ):
+                    errors.append(
+                        f"execution_limits.{field} must be between 1 and 10"
+                    )
 
     planning = plan.get("planning")
     if not isinstance(planning, dict):
@@ -886,7 +1065,11 @@ def plan_summary(plan: dict[str, Any], plan_id: str) -> dict[str, Any]:
             }
         )
     grill = plan["planning"]["grill"]
-    planning_agents = 2 + len(grill["routes"]) * grill["rounds"]
+    planning_agents = (
+        int(plan["planning"].get("discovery_agent_count") or 0)
+        + 2
+        + len(grill["routes"]) * grill["rounds"]
+    )
     unresolved = {task["id"]: set(task["dependencies"]) for task in plan["tasks"]}
     completed: set[str] = set()
     dependency_waves = 0
@@ -909,6 +1092,7 @@ def plan_summary(plan: dict[str, Any], plan_id: str) -> dict[str, Any]:
         "workflow_id": plan["workflow_id"],
         "objective": plan["objective"],
         "working_directory": plan["working_directory"],
+        "execution_limits": plan.get("execution_limits", {}),
         "planning": {
             **plan["planning"],
             "grill": {
@@ -949,6 +1133,7 @@ def route_summary(alias: str) -> dict[str, Any]:
         "capability": route.capability,
         "premium": route.premium,
         "native_claude_workflow": route.native,
+        "capacity": model_capacity(alias),
     }
 
 
@@ -1071,6 +1256,16 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
     if not isinstance(tasks, list):
         errors.append("discovery_tasks must be an array")
         tasks = []
+    preliminary_tier, _ = classify_planning_tier(
+        objective if isinstance(objective, str) else "",
+        inspection,
+    )
+    if not tasks and preliminary_tier != "routine":
+        tasks = _automatic_discovery_tasks(inspection, planning_mode)
+        normalized["discovery_tasks"] = tasks
+        normalized["automatic_discovery"] = True
+    else:
+        normalized["automatic_discovery"] = False
     try:
         recent_route_usage = {
             route: int(bucket.get("calls", 0))
@@ -1084,6 +1279,13 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         key=lambda route: (
             recent_route_usage.get(route, 0),
             DEFAULT_DISCOVERY_ROUTES.index(route),
+        ),
+    )
+    fair_discovery_escalations = sorted(
+        DISCOVERY_ESCALATION_ROUTES,
+        key=lambda route: (
+            recent_route_usage.get(route, 0),
+            DISCOVERY_ESCALATION_ROUTES.index(route),
         ),
     )
     task_ids: set[str] = set()
@@ -1101,15 +1303,41 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
             task_ids.add(task_id)
         if not isinstance(task.get("objective"), str) or not task["objective"].strip():
             errors.append(f"{field}.objective must be non-empty")
+        role = task.setdefault("role", "discovery")
+        if role not in {"discovery", "dependency-mapper", "test-inventory"}:
+            errors.append(
+                f"{field}.role must be discovery, dependency-mapper, or test-inventory"
+            )
+        allowed_paths = task.setdefault("allowed_paths", ["."])
+        if (
+            not isinstance(allowed_paths, list)
+            or not allowed_paths
+            or not all(isinstance(path, str) and path.strip() for path in allowed_paths)
+        ):
+            errors.append(f"{field}.allowed_paths must be a non-empty string array")
+            allowed_paths = ["."]
+        for allowed_path in allowed_paths:
+            normalized_path = allowed_path.replace("\\", "/")
+            if (
+                normalized_path.startswith("/")
+                or normalized_path == ".."
+                or normalized_path.startswith("../")
+                or "/../" in normalized_path
+                or SECRET_PATH_RE.search(normalized_path)
+            ):
+                errors.append(f"{field}.allowed_paths contains unsafe path {allowed_path}")
+        task["allowed_paths"] = list(dict.fromkeys(allowed_paths))
         explicit_routes = task.get("routes")
         legacy_route = task.get("route")
         if explicit_routes is None:
             if legacy_route is None:
-                offset = index % len(fair_discovery_routes)
-                explicit_routes = (
-                    fair_discovery_routes[offset:]
-                    + fair_discovery_routes[:offset]
+                primary = fair_discovery_routes[index % len(fair_discovery_routes)]
+                escalation = next(
+                    route
+                    for route in fair_discovery_escalations
+                    if ROUTES[route].provider != ROUTES[primary].provider
                 )
+                explicit_routes = [primary, escalation]
             else:
                 explicit_routes = [legacy_route]
         if (
@@ -1232,7 +1460,7 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
     ):
         errors.append("planning_budget_usd must be null or positive")
     normalized.pop("planning_timeout_seconds", None)
-    normalized.setdefault("planning_node_timeout_seconds", 180)
+    normalized.setdefault("planning_node_timeout_seconds", 120)
     planning_timeout = normalized["planning_node_timeout_seconds"]
     if (
         not isinstance(planning_timeout, int)
@@ -1242,24 +1470,46 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         errors.append(
             "planning_node_timeout_seconds must be between 30 and 300"
         )
-    normalized.setdefault("planning_native_max_turns", 12)
+    normalized.setdefault("planning_native_max_turns", 8)
     native_max_turns = normalized["planning_native_max_turns"]
     if (
         not isinstance(native_max_turns, int)
         or isinstance(native_max_turns, bool)
-        or not 8 <= native_max_turns <= 32
+        or not 4 <= native_max_turns <= 16
     ):
-        errors.append("planning_native_max_turns must be between 8 and 32")
+        errors.append("planning_native_max_turns must be between 4 and 16")
+    normalized.setdefault(
+        "planning_model_call_budget",
+        (
+            min(24, max(7, len(tasks) + 3))
+            if planning_mode == "wave"
+            else min(24, max(12, len(tasks) + 6))
+        ),
+    )
+    model_call_budget = normalized["planning_model_call_budget"]
+    if (
+        not isinstance(model_call_budget, int)
+        or isinstance(model_call_budget, bool)
+        or not 4 <= model_call_budget <= 24
+    ):
+        errors.append("planning_model_call_budget must be between 4 and 24")
     normalized["planning_limits"] = {
         "external_node_timeout_seconds": (
-            planning_timeout if isinstance(planning_timeout, int) else 180
+            planning_timeout if isinstance(planning_timeout, int) else 120
         ),
         "native_max_turns": (
-            native_max_turns if isinstance(native_max_turns, int) else 12
+            native_max_turns if isinstance(native_max_turns, int) else 8
+        ),
+        "model_call_budget": (
+            model_call_budget if isinstance(model_call_budget, int) else 12
         ),
         "macro_rounds": 0 if planning_mode == "wave" else 2,
         "tactical_corrections": 1,
-        "provider_failovers_per_node": 2,
+        "provider_failovers_per_node": 1,
+    }
+    normalized["route_capacities"] = {
+        alias: model_capacity(alias)
+        for alias in ROUTES
     }
     if errors:
         raise PlanValidationError(errors)
@@ -1556,6 +1806,12 @@ class UsageStore:
         by_role: dict[str, dict[str, Any]] = {}
         by_provider: dict[str, dict[str, Any]] = {}
         totals = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cache_read_tokens": 0}
+        context_totals = {
+            "prompt_bytes": 0,
+            "estimated_input_tokens": 0,
+            "preflight_overflows": 0,
+            "provider_overflows": 0,
+        }
         verdicts = {"pass": 0, "fail": 0, "blocked": 0}
         total_cost = 0.0
         known_cost_records = 0
@@ -1588,6 +1844,15 @@ class UsageStore:
                 value = usage.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     totals[key] += int(value)
+            for key in ("prompt_bytes", "estimated_input_tokens"):
+                value = record.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    context_totals[key] += int(value)
+            overflow = record.get("overflow_classification")
+            if overflow == "PREFLIGHT_OVERFLOW":
+                context_totals["preflight_overflows"] += 1
+            elif overflow == "PROVIDER_OVERFLOW":
+                context_totals["provider_overflows"] += 1
             cost = record.get("cost_usd")
             if isinstance(cost, (int, float)) and not isinstance(cost, bool):
                 total_cost += float(cost)
@@ -1600,6 +1865,7 @@ class UsageStore:
             "workflow_id": workflow_id,
             "external_calls": sum(bucket["calls"] for bucket in by_route.values()),
             "usage": totals,
+            "context": context_totals,
             "known_external_cost_usd": round(total_cost, 8),
             "cost_records": known_cost_records,
             "verdicts": verdicts,
@@ -1720,6 +1986,112 @@ def _private_config() -> dict[str, Any]:
         return {}
 
 
+def model_capacity(alias: str) -> dict[str, Any]:
+    if alias not in ROUTES:
+        raise ValueError(f"unknown route: {alias}")
+    route = ROUTES[alias]
+    fallback = (
+        DEFAULT_LONG_CONTEXT_CAPACITY
+        if alias == "kimi-k3"
+        else DEFAULT_SUBSCRIPTION_CAPACITY
+        if route.native or route.engine == "codex"
+        else DEFAULT_EXTERNAL_CAPACITY
+    )
+    resolved = {
+        "context_window_tokens": fallback.context_window_tokens,
+        "max_input_tokens": fallback.max_input_tokens,
+        "max_output_tokens": fallback.max_output_tokens,
+        "max_request_bytes": fallback.max_request_bytes,
+        "safety_margin": fallback.safety_margin,
+        "source": fallback.source,
+        "confidence": fallback.confidence,
+    }
+    config = _private_config()
+    overrides = config.get("model_capacities")
+    if not isinstance(overrides, dict):
+        overrides = {}
+    model_key = f"{route.provider}:{resolved_model(alias)}"
+    override = overrides.get(alias)
+    if not isinstance(override, dict):
+        override = overrides.get(model_key)
+    if isinstance(override, dict):
+        integer_fields = (
+            "context_window_tokens",
+            "max_input_tokens",
+            "max_output_tokens",
+            "max_request_bytes",
+        )
+        for field in integer_fields:
+            value = override.get(field)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                resolved[field] = value
+        safety_margin = override.get("safety_margin")
+        if (
+            isinstance(safety_margin, (int, float))
+            and not isinstance(safety_margin, bool)
+            and 0.25 <= float(safety_margin) <= 0.95
+        ):
+            resolved["safety_margin"] = float(safety_margin)
+        resolved["source"] = "verified-explicit-override"
+        resolved["confidence"] = "high"
+    usable = min(
+        int(resolved["max_input_tokens"]),
+        max(
+            1,
+            int(resolved["context_window_tokens"])
+            - int(resolved["max_output_tokens"])
+            - 4_000,
+        ),
+    )
+    resolved["usable_input_tokens"] = int(
+        usable * float(resolved["safety_margin"])
+    )
+    resolved["provider"] = route.provider
+    resolved["model"] = resolved_model(alias)
+    return resolved
+
+
+def estimate_request_envelope(
+    prompt: str,
+    *,
+    schema_bytes: int = 0,
+    wrapper_bytes: int = 2_000,
+) -> dict[str, int]:
+    prompt_bytes = len(prompt.encode("utf-8"))
+    total_bytes = prompt_bytes + max(0, schema_bytes) + max(0, wrapper_bytes)
+    return {
+        "prompt_bytes": prompt_bytes,
+        "request_bytes": total_bytes,
+        "estimated_input_tokens": (total_bytes + 2) // 3,
+    }
+
+
+def request_preflight(
+    alias: str,
+    prompt: str,
+    *,
+    schema_bytes: int = 0,
+    wrapper_bytes: int = 2_000,
+) -> dict[str, Any]:
+    capacity = model_capacity(alias)
+    envelope = estimate_request_envelope(
+        prompt,
+        schema_bytes=schema_bytes,
+        wrapper_bytes=wrapper_bytes,
+    )
+    token_fit = (
+        envelope["estimated_input_tokens"] <= capacity["usable_input_tokens"]
+    )
+    byte_fit = envelope["request_bytes"] <= capacity["max_request_bytes"]
+    return {
+        "fits": token_fit and byte_fit,
+        "token_fit": token_fit,
+        "byte_fit": byte_fit,
+        **envelope,
+        "capacity": capacity,
+    }
+
+
 def resolved_model(alias: str) -> str:
     route = ROUTES[alias]
     if route.model:
@@ -1764,8 +2136,6 @@ def run_delegate(arguments: dict[str, Any], plugin_root: Path, store: UsageStore
     prompt = arguments.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt must be non-empty")
-    if len(prompt.encode("utf-8")) > 1_000_000:
-        raise ValueError("prompt exceeds the 1 MB safety limit")
     workflow_id = arguments.get("workflow_id")
     task_id = arguments.get("task_id")
     if not isinstance(workflow_id, str) or not ID_RE.fullmatch(workflow_id):
@@ -1776,6 +2146,60 @@ def run_delegate(arguments: dict[str, Any], plugin_root: Path, store: UsageStore
     timeout_seconds = arguments.get("timeout_seconds", 3600)
     if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not 30 <= timeout_seconds <= 14400:
         raise ValueError("timeout_seconds must be between 30 and 14400")
+
+    preflight = request_preflight(route_alias, prompt)
+    if not preflight["fits"]:
+        result = {
+            "status": "context_overflow",
+            "overflow_classification": "PREFLIGHT_OVERFLOW",
+            "workflow_id": workflow_id,
+            "task_id": task_id,
+            "role": role,
+            "route": route_alias,
+            "provider": route.provider,
+            "model": resolved_model(route_alias),
+            "profile": profile,
+            "duration_ms": 0,
+            "return_code": None,
+            "output": "",
+            "usage": {},
+            "cost_usd": None,
+            "event_count": 0,
+            "error": (
+                "request does not fit the resolved route capacity: "
+                f"estimated_input_tokens={preflight['estimated_input_tokens']} "
+                f"usable_input_tokens={preflight['capacity']['usable_input_tokens']} "
+                f"request_bytes={preflight['request_bytes']} "
+                f"max_request_bytes={preflight['capacity']['max_request_bytes']}"
+            ),
+            "preflight": preflight,
+            "verdict_recorded": False,
+        }
+        usage_store = store or UsageStore()
+        usage_store.append(
+            {
+                "event": "delegate",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "workflow_id": workflow_id,
+                "task_id": task_id,
+                "role": role,
+                "route": route_alias,
+                "provider": route.provider,
+                "model": result["model"],
+                "profile": profile,
+                "status": "context_overflow",
+                "overflow_classification": "PREFLIGHT_OVERFLOW",
+                "duration_ms": 0,
+                "usage": {},
+                "cost_usd": None,
+                "prompt_bytes": preflight["prompt_bytes"],
+                "estimated_input_tokens": preflight["estimated_input_tokens"],
+                "effective_input_limit": preflight["capacity"]["usable_input_tokens"],
+                "capacity_source": preflight["capacity"]["source"],
+                "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            }
+        )
+        return result
 
     readiness = health([route_alias], plugin_root)
     readiness_result = readiness["routes"][0]
@@ -1815,6 +2239,10 @@ def run_delegate(arguments: dict[str, Any], plugin_root: Path, store: UsageStore
                 "duration_ms": 0,
                 "usage": {},
                 "cost_usd": None,
+                "prompt_bytes": preflight["prompt_bytes"],
+                "estimated_input_tokens": preflight["estimated_input_tokens"],
+                "effective_input_limit": preflight["capacity"]["usable_input_tokens"],
+                "capacity_source": preflight["capacity"]["source"],
                 "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             }
         )
@@ -1857,7 +2285,14 @@ def run_delegate(arguments: dict[str, Any], plugin_root: Path, store: UsageStore
         return_code = completed.returncode
         stdout = completed.stdout
         stderr = completed.stderr
-        status = "completed" if return_code == 0 else ("unavailable" if "UNAVAILABLE" in stderr else "failed")
+        if return_code == 0:
+            status = "completed"
+        elif "UNAVAILABLE" in stderr:
+            status = "unavailable"
+        elif CONTEXT_OVERFLOW_RE.search(stderr):
+            status = "context_overflow"
+        else:
+            status = "failed"
     except subprocess.TimeoutExpired as error:
         status = "timed_out"
         stdout = error.stdout or ""
@@ -1885,6 +2320,10 @@ def run_delegate(arguments: dict[str, Any], plugin_root: Path, store: UsageStore
         "cost_usd": parsed["cost_usd"],
         "event_count": parsed["event_count"],
         "error": stderr.strip()[-4000:] if status != "completed" else None,
+        "overflow_classification": (
+            "PROVIDER_OVERFLOW" if status == "context_overflow" else None
+        ),
+        "preflight": preflight,
         "readiness": readiness_result,
         "verdict_recorded": False,
     }
@@ -1901,9 +2340,16 @@ def run_delegate(arguments: dict[str, Any], plugin_root: Path, store: UsageStore
             "model": result["model"],
             "profile": profile,
             "status": status,
+            "overflow_classification": (
+                "PROVIDER_OVERFLOW" if status == "context_overflow" else None
+            ),
             "duration_ms": duration_ms,
             "usage": parsed["usage"],
             "cost_usd": parsed["cost_usd"],
+            "prompt_bytes": preflight["prompt_bytes"],
+            "estimated_input_tokens": preflight["estimated_input_tokens"],
+            "effective_input_limit": preflight["capacity"]["usable_input_tokens"],
+            "capacity_source": preflight["capacity"]["source"],
             "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         }
     )
@@ -1943,6 +2389,7 @@ def health(routes: list[str], plugin_root: Path, *, fresh: bool = False) -> dict
                     "cached": False,
                     "model": route.model,
                     "effort": route.effort,
+                    "capacity": model_capacity(alias),
                     "entitlement_check": "on_generation",
                     "detail": "claude command" if available else "claude command missing",
                 }
@@ -1961,6 +2408,7 @@ def health(routes: list[str], plugin_root: Path, *, fresh: bool = False) -> dict
                 "cached": "cached=true" in detail,
                 "model": resolved_model(alias),
                 "effort": route.effort,
+                "capacity": model_capacity(alias),
                 "entitlement_check": "on_generation" if route.engine == "codex" else "not_applicable",
                 "detail": detail,
             }

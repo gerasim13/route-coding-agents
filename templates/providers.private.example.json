@@ -34,5 +34,6 @@
     "smart_model": "moonshotai/kimi-k3",
     "smart_model_requires_confirmation": true,
     "smart_model_max_budget_usd": 1.0
-  }
+  },
+  "model_capacities": {}
 }

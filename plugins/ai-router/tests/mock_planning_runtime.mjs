@@ -27,13 +27,27 @@ const repositoryContext = planningSpec.inspection?.repository_context || {
   sources: [],
 }
 
-function routed(value) {
+function contextReceipt(prompt) {
+  let contextualPrompt = prompt
+  const lastLine = prompt.slice(prompt.lastIndexOf('\n') + 1)
+  try {
+    const args = JSON.parse(lastLine)
+    if (typeof args.prompt === 'string') contextualPrompt = args.prompt
+  } catch {
+    // Native planning agents receive the contextual prompt directly.
+  }
+  const match = contextualPrompt.match(/EXPECTED CONTEXT RECEIPT:\n(\{[^\n]+\})/)
+  if (match) return JSON.parse(match[1])
+  return {
+    manifest_digest: repositoryContext.manifest_digest,
+    rule_digests: (repositoryContext.sources || []).map((source) => source.sha256),
+  }
+}
+
+function routed(value, prompt) {
   return {
     ...value,
-    context_receipt: {
-      manifest_digest: repositoryContext.manifest_digest,
-      rule_digests: (repositoryContext.sources || []).map((source) => source.sha256),
-    },
+    context_receipt: contextReceipt(prompt),
     route_status: 'OK',
     route_error: null,
   }
@@ -47,6 +61,12 @@ async function agent(prompt, options = {}) {
   maxActive = Math.max(maxActive, active)
   await delay(8)
   active -= 1
+  if (
+    scenario === 'provider-agent-throws' &&
+    label.includes(':corporate-flash:f1')
+  ) {
+    throw new Error('mock provider wrapper crashed')
+  }
 
   if (label.startsWith('discover:')) {
     return routed({
@@ -54,7 +74,7 @@ async function agent(prompt, options = {}) {
       evidence: ['mock evidence'],
       uncertainties: [],
       material_questions: [],
-    })
+    }, prompt)
   }
   if (label.startsWith('architecture:')) {
     architectureCalls += 1
@@ -89,7 +109,7 @@ async function agent(prompt, options = {}) {
         ? ['invariants', 'falsification_oracles']
         : [],
       blocker: null,
-    })
+    }, prompt)
   }
   if (label.startsWith('macro-grill:')) {
     macroGrillCalls += 1
@@ -111,7 +131,7 @@ async function agent(prompt, options = {}) {
       invalid_assumptions: [],
       material_questions: [],
       recommended_changes: challenge ? ['repair mock lifecycle'] : [],
-    })
+    }, prompt)
   }
   if (label.startsWith('tactical-plan:')) {
     tacticalCalls += 1
@@ -140,7 +160,7 @@ async function agent(prompt, options = {}) {
       material_questions: [],
       assumptions: [],
       blocker: null,
-    })
+    }, prompt)
   }
   if (label.startsWith('tactical-critic:')) {
     criticCalls += 1
@@ -162,7 +182,7 @@ async function agent(prompt, options = {}) {
         : challenge
           ? 'One tactical correction is required'
           : 'Independent critic passed',
-    })
+    }, prompt)
   }
   throw new Error(`unexpected planning label: ${label}`)
 }

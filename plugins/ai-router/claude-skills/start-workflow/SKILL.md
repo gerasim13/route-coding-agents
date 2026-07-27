@@ -48,9 +48,9 @@ non-generating pass for:
 - canonical worktree, branch, HEAD, fingerprint, and current changes;
 - repository markers and language shape;
 - candidate targeted, affected, and regression commands.
-- the exact applicable root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`,
-  plus explicit Markdown rule imports, assembled as a digest-bound
-  `RepositoryContextContract`.
+- a bounded repository map and digest-only manifest for the exact applicable
+  root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, plus explicit
+  Markdown rule imports. Their full contents remain in a private MCP artifact.
 
 Do not read `.env`, credentials, secrets, production data, or unrelated files.
 Any observed failure is active work. “Pre-existing” records provenance only.
@@ -91,21 +91,26 @@ Create a compact planning request:
   ],
   "context": {},
   "planning_budget_usd": null,
-  "planning_node_timeout_seconds": 180,
-  "planning_native_max_turns": 12
+  "planning_node_timeout_seconds": 120,
+  "planning_native_max_turns": 8,
+  "planning_model_call_budget": 12
 }
 ```
 
 Pass the complete `inspect_workspace` result as `inspection` verbatim. Never
 nest it under `exact`, `result`, `data`, or another wrapper.
 
-Keep deterministic search out of discovery tasks. Use no discovery task when
-paths, contracts, dependencies, tests, and risks are already clear. Otherwise
-create as many independent bounded tasks as the actual unknowns require and
-normally omit `routes`: the compiler spreads independent routine evidence work
-across healthy corporate LiteLLM, MiniMax, OpenRouter, direct DeepSeek, and
-Codex Luna routes using recent routed usage. Specify `routes` only when the
-task needs a known capability or provider-independent failover.
+Keep deterministic search out of discovery tasks. Omit discovery tasks when
+you do not have a specific scoped question: for strong/frontier work the
+compiler then creates low-cost dependency-map and test-inventory nodes
+automatically. Every automatic node gets one fair-share low-cost primary and
+one provider-independent strong fallback, so a weak or malformed result
+escalates instead of blocking planning. Otherwise create as many independent
+bounded tasks as the actual unknowns require, include `allowed_paths` when a
+nested rule scope applies, and normally omit `routes`: the compiler spreads
+independent routine evidence work across corporate LiteLLM, MiniMax,
+OpenRouter, direct DeepSeek, and Codex Luna using recent routed usage. Specify
+`routes` only when the task needs a known capability or custom provider pair.
 
 On the first campaign wave, the compiler creates one graph containing:
 
@@ -131,11 +136,12 @@ changes only the contradicted clauses and preserves the rest.
 
 Every planning graph is resume-deterministic: it uses no wall clock, permits at
 most two macro drafts on initial architecture or amendment (initial plus one
-repair), at most one tactical correction, at most three visible provider
-attempts per node, a 180-second timeout for each external generation, and eight
-turns for each native Claude planning agent. An architecture-fatal finding
-stops before tactical planning. Compiler or external blockers fail closed
-instead of provoking another planning loop.
+repair), at most one tactical correction, at most two visible provider
+attempts per node, a 120-second timeout for each external generation, eight
+turns for each native Claude planning agent, and twelve total model calls for
+an architecture graph. An architecture-fatal finding stops before tactical
+planning. Compiler, capacity, budget, or external blockers end that graph
+without provoking another planning loop or blocking ordinary Claude tools.
 
 A zero-token local preclassifier selects the starting risk tier. Routine work
 uses low-cost external/native routes; strong work deliberately assigns macro

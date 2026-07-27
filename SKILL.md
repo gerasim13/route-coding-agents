@@ -15,10 +15,11 @@ registered visible Planning Workflow that locks a persistent macro
 `ArchitectureContract`, then a separately registered Execution Workflow for
 only the next one or two tasks. Later waves reuse the contract and skip macro
 planning; concrete evidence against a named invariant triggers a bounded
-amendment instead of speculative replanning. Each planning wave is bounded to
-one macro repair when applicable, one tactical repair, three visible provider
-attempts per node, 180 seconds per external generation, and eight turns per
-native planning agent. A single user-authority question may cause one
+amendment instead of speculative replanning. Each architecture planning graph
+is bounded to twelve model calls, one macro repair when applicable, one
+tactical repair, two visible provider attempts per node, 120 seconds per
+external generation, and eight turns per native planning agent. A single
+user-authority question may cause one
 finalizing pass inside that wave. Technical uncertainty becomes explicit
 reversible assumptions. Every model call, deterministic check-suite,
 calibrator, diagnostician, verifier, repair, and replan is visible. Controller
@@ -47,12 +48,19 @@ Outside Claude, reproduce the same task graph with the harness's native subagent
 - Require the complete mandatory regression suite to be green before success.
 - Skip grill for routine plans; require completed adversarial grill with no open blockers for strong/frontier plans.
 - Validate macro architecture before detailing tasks, and detail only the next one or two tasks.
-- Bound planning to two macro drafts, one tactical correction, two visible provider failovers per node, 180 seconds per external attempt, and eight native-agent turns.
+- Bound an architecture planning graph to twelve model calls, two macro drafts,
+  one tactical correction, one visible provider failover per node, 120 seconds
+  per external attempt, and eight native-agent turns. A later wave uses a
+  seven-call budget and reuses the locked architecture.
 - Bound each wave's planning cycle to two complete graphs: initial plus one finalizing pass. Never perform manual controller discovery between them.
 - Keep `BLOCKED` state inspectable, but never use it to lock the worktree.
   Continue natively when the user chooses, or retry through a replacement
   router session.
 - Route discovery, dependency mapping, test inventory, log compression, and failure evidence through visible low-cost agents; the controller must not absorb that work.
+- Give every automatic low-cost discovery node one provider-independent strong fallback. A weak or malformed discovery result must visibly escalate instead of stopping the workflow.
+- Treat request capacity as a hard local routing constraint. Skip a healthy
+  route when the assembled scoped prompt cannot fit, and do not count context
+  overflow as a semantic model failure.
 - Resolve applicable root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, and
   explicit Markdown imports before planning. Send their exact scoped content
   to every model-backed node and reject a missing or mismatched

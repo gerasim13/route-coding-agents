@@ -107,7 +107,7 @@ GENERATED_DIRS = {
     "target",
 }
 CONTROLLER_MODE = "non-blocking-workflow"
-CONTROLLER_PROTOCOL_VERSION = 12
+CONTROLLER_PROTOCOL_VERSION = 13
 MAX_PLANNING_PASSES = 2
 WORKFLOW_STALE_AFTER_SECONDS = 15 * 60
 RETRYABLE_WORKFLOW_BLOCKER_PREFIXES = (
@@ -124,6 +124,7 @@ ROUTER_MCP_PREFIX = "mcp__plugin_ai-router_ai-router__"
 REPOSITORY_RULE_NAMES = ("AGENTS.md", "CLAUDE.md", "CONTEXT.md")
 MAX_REPOSITORY_RULE_BYTES = 262_144
 MAX_REPOSITORY_CONTEXT_BYTES = 1_048_576
+REPOSITORY_CONTEXT_ARTIFACT_VERSION = 2
 RULE_REFERENCE_RE = re.compile(
     r"(?m)(?:^|[\s(])@(?P<at>/[^\s)]+\.md|[A-Za-z0-9_./-]+\.md)"
     r"|(?:^|[\s])\((?P<link>[^)\s]+\.md)\)"
@@ -519,6 +520,89 @@ def validate_repository_context(contract: Any) -> dict[str, Any]:
     return contract
 
 
+def persist_repository_context(
+    contract: dict[str, Any],
+    root: Path | None = None,
+) -> dict[str, Any]:
+    validated = validate_repository_context(contract)
+    state = _state_root(root)
+    artifact_id = str(validated["manifest_digest"])
+    _atomic_json(
+        state / "repository-context" / f"{artifact_id}.json",
+        {
+            "schema_version": REPOSITORY_CONTEXT_ARTIFACT_VERSION,
+            "artifact_id": artifact_id,
+            "repository_context": validated,
+        },
+    )
+    rule_bytes = sum(
+        len(str(source.get("content") or "").encode("utf-8"))
+        for source in validated["sources"]
+    )
+    return {
+        "schema_version": REPOSITORY_CONTEXT_ARTIFACT_VERSION,
+        "artifact_id": artifact_id,
+        "manifest_digest": validated["manifest_digest"],
+        "source_count": len(validated["sources"]),
+        "rule_bytes": rule_bytes,
+        "estimated_rule_tokens": (rule_bytes + 2) // 3,
+        "rules_absent": not validated["sources"],
+        "sources": [
+            {
+                "path": source["path"],
+                "scope": source["scope"],
+                "precedence": source["precedence"],
+                "sha256": source["sha256"],
+            }
+            for source in validated["sources"]
+        ],
+    }
+
+
+def load_repository_context(
+    reference: dict[str, Any],
+    root: Path | None = None,
+) -> dict[str, Any]:
+    if (
+        not isinstance(reference, dict)
+        or reference.get("schema_version") != REPOSITORY_CONTEXT_ARTIFACT_VERSION
+    ):
+        raise ValueError("repository context reference is missing or invalid")
+    artifact_id = reference.get("artifact_id")
+    if not isinstance(artifact_id, str) or not re.fullmatch(r"[a-f0-9]{64}", artifact_id):
+        raise ValueError("repository context artifact id is invalid")
+    artifact_path = _state_root(root) / "repository-context" / f"{artifact_id}.json"
+    try:
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("repository context artifact is unavailable") from error
+    if (
+        artifact.get("schema_version") != REPOSITORY_CONTEXT_ARTIFACT_VERSION
+        or artifact.get("artifact_id") != artifact_id
+    ):
+        raise ValueError("repository context artifact metadata is invalid")
+    contract = validate_repository_context(artifact.get("repository_context"))
+    if (
+        contract.get("manifest_digest") != reference.get("manifest_digest")
+        or contract.get("manifest_digest") != artifact_id
+    ):
+        raise ValueError("repository context reference digest does not match")
+    return contract
+
+
+def hydrate_inspection_repository_context(
+    inspection: dict[str, Any],
+    root: Path | None = None,
+) -> dict[str, Any]:
+    if not isinstance(inspection, dict):
+        raise ValueError("inspection must be an object")
+    hydrated = dict(inspection)
+    reference = hydrated.get("repository_context_ref")
+    if isinstance(reference, dict):
+        hydrated["repository_context"] = load_repository_context(reference, root)
+    return hydrated
+
+
 def attach_repository_context(plan: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(plan, dict):
         raise ValueError("plan must be an object")
@@ -595,10 +679,13 @@ def _candidate_checks(root: Path) -> list[dict[str, str]]:
     return candidates
 
 
-def inspect_workspace(working_directory: str) -> dict[str, Any]:
+def inspect_workspace(
+    working_directory: str,
+    state_root: Path | None = None,
+) -> dict[str, Any]:
     identity = _worktree_identity(working_directory)
-    root = Path(identity["worktree"])
-    status = _git_text(root, "status", "--short", "--untracked-files=all")
+    worktree = Path(identity["worktree"])
+    status = _git_text(worktree, "status", "--short", "--untracked-files=all")
     changed_files = []
     for line in status.splitlines():
         candidate = line[3:].strip() if len(line) > 3 else ""
@@ -607,7 +694,7 @@ def inspect_workspace(working_directory: str) -> dict[str, Any]:
     tracked_count = 0
     extension_counts: dict[str, int] = {}
     tracked_paths: list[str] = []
-    tracked = _git(root, "ls-files", "-z")
+    tracked = _git(worktree, "ls-files", "-z")
     if tracked.returncode == 0:
         tracked_paths = [
             item.decode("utf-8", errors="replace")
@@ -640,9 +727,18 @@ def inspect_workspace(working_directory: str) -> dict[str, Any]:
     language_extensions = sorted(
         extension_counts.items(), key=lambda item: (-item[1], item[0])
     )[:20]
+    repository_context = resolve_repository_context(
+        worktree,
+        ["."],
+        include_descendants=True,
+    )
+    repository_context_ref = persist_repository_context(
+        repository_context,
+        state_root,
+    )
     return {
         **identity,
-        "workspace_fingerprint": workspace_fingerprint(root),
+        "workspace_fingerprint": workspace_fingerprint(worktree),
         "changed_files": changed_files[:500],
         "changed_file_count": len(changed_files),
         "tracked_file_count": tracked_count,
@@ -651,12 +747,14 @@ def inspect_workspace(working_directory: str) -> dict[str, Any]:
             {"extension": extension, "count": count}
             for extension, count in language_extensions
         ],
-        "repository_context": resolve_repository_context(
-            root,
-            ["."],
-            include_descendants=True,
-        ),
-        "candidate_checks": _candidate_checks(root),
+        "repository_context_ref": repository_context_ref,
+        "repository_rule_manifest": {
+            "schema_version": repository_context["schema_version"],
+            "manifest_digest": repository_context["manifest_digest"],
+            "source_count": repository_context["source_count"],
+            "sources": repository_context_ref["sources"],
+        },
+        "candidate_checks": _candidate_checks(worktree),
         "inspection_is_non_generating": True,
     }
 

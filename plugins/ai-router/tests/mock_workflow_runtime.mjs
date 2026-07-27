@@ -37,6 +37,12 @@ async function agent(prompt, options = {}) {
   maxActive = Math.max(maxActive, active)
   await delay(8)
   active -= 1
+  if (
+    scenario === 'worker-agent-throws' &&
+    label.startsWith('worker:implementation:minimax:')
+  ) {
+    throw new Error('mock worker wrapper crashed')
+  }
 
   if (label.startsWith('replan:')) {
     return {

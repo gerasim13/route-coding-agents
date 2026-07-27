@@ -8,14 +8,18 @@ visible Claude Code Dynamic Workflows:
 - architecture validation before any tactical detail, reopened only by
   evidence against a named invariant;
 - only the next one or two tasks detailed at a time;
-- deterministic planning bounds: one macro repair, one tactical repair,
-  180 seconds per external attempt, and twelve native-agent turns by default;
+- deterministic planning bounds: twelve total model calls per architecture
+  graph, one macro repair, one tactical repair, one provider failover per node,
+  120 seconds per external attempt, and eight native-agent turns by default;
 - at most two complete planning graphs per cycle: initial plus one finalizing
   pass after one consolidated user-authority question;
 - risk-gated adversarial grill for strong/frontier architecture;
 - one digest-bound route plan and one native execution approval card per wave;
-- exact root/nested repository-agent rules passed to every model-backed node,
-  with a required context receipt;
+- a compact inspection result backed by a private exact-rule artifact; every
+  model-backed node receives only its exact scoped root/nested rules and must
+  return a matching context receipt;
+- local request-capacity preflight that skips routes whose context window or
+  request-body budget cannot fit the assembled prompt;
 - one inspectable workflow agent for every model call;
 - a non-blocking hook that validates the router's own registered actions
   without intercepting ordinary Claude tools or unrelated native Workflows;
@@ -62,10 +66,16 @@ Start a new Claude session, then run:
 ```
 
 `/ai-router:start-workflow` first performs a free local inspection and
-zero-token risk classification. The inspection resolves the exact applicable
-root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, and their explicit
-Markdown imports. Every model-backed node receives that scoped
-`RepositoryContextContract` and must return its digest receipt.
+zero-token risk classification. The inspection returns a bounded repository
+map and digest-only manifest; exact applicable root and nested `AGENTS.md`,
+`CLAUDE.md`, `CONTEXT.md`, and explicit Markdown imports remain in a private
+MCP artifact. Every model-backed node receives only its scoped
+`RepositoryContextContract` and must return its digest receipt. Strong and
+frontier planning automatically creates low-cost dependency-map and
+test-inventory agents when the controller supplied no discovery nodes. Each
+automatic discovery node gets one fair-share low-cost primary and one
+provider-independent strong fallback; a weak-model failure cannot terminate
+planning by itself.
 
 The first registered Planning Workflow contains only needed discovery, a macro
 architecture draft, an independent fundamental-blocker grill, a near-wave plan

@@ -76,11 +76,19 @@ fi
 
 plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [[ -r "$plugin_root/hooks/hooks.json" ]] \
-  && jq -e '.hooks.PreToolUse[]? | select(.matcher | contains("Workflow"))' "$plugin_root/hooks/hooks.json" >/dev/null 2>&1 \
+  && jq -e '.hooks.PreToolUse[]? | select(.matcher == "Workflow|mcp__plugin_ai-router_ai-router__delegate")' "$plugin_root/hooks/hooks.json" >/dev/null 2>&1 \
   && [[ -r "$plugin_root/hooks/controller_gate.py" ]]; then
   pass 'AI Router non-blocking registered-action hook'
 else
   fail 'AI Router registered-action hook missing'
+fi
+
+if PYTHONPATH="$plugin_root/mcp-server" python3 -c \
+  'import router_core; assert all(router_core.model_capacity(alias)["usable_input_tokens"] > 0 for alias in router_core.ROUTES)' \
+  >/dev/null 2>&1; then
+  pass 'AI Router local model-capacity catalog'
+else
+  fail 'AI Router local model-capacity catalog invalid'
 fi
 
 if [[ -r "$plugin_root/agents/external-worker.md" ]] \

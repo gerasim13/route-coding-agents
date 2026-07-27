@@ -1058,7 +1058,10 @@ class WorkspaceInspectionTests(unittest.TestCase):
                 json.dumps({"scripts": {"test": "vitest", "lint": "eslint .", "build": "vite build"}}),
                 encoding="utf-8",
             )
-            result = adaptive_core.inspect_workspace(str(repo))
+            result = adaptive_core.inspect_workspace(
+                str(repo),
+                repo / ".router-state",
+            )
             commands = {item["command"] for item in result["candidate_checks"]}
             self.assertIn("npm run test", commands)
             self.assertIn("npm run lint", commands)
@@ -1129,7 +1132,7 @@ class WorkspaceInspectionTests(unittest.TestCase):
             ):
                 adaptive_core.validate_repository_context(contract)
 
-    def test_inspection_embeds_exact_repository_context(self) -> None:
+    def test_inspection_returns_bounded_reference_and_hydrates_exact_context(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
             init_repo(repo)
@@ -1140,8 +1143,20 @@ class WorkspaceInspectionTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            result = adaptive_core.inspect_workspace(str(repo))
-            context = result["repository_context"]
+            state = repo / ".router-state"
+            result = adaptive_core.inspect_workspace(str(repo), state)
+            self.assertNotIn("repository_context", result)
+            self.assertNotIn(
+                "Never use unwrap",
+                json.dumps(result, ensure_ascii=False),
+            )
+            self.assertLess(len(json.dumps(result).encode("utf-8")), 64_000)
+
+            hydrated = adaptive_core.hydrate_inspection_repository_context(
+                result,
+                state,
+            )
+            context = hydrated["repository_context"]
 
             self.assertEqual(context["source_count"], 2)
             self.assertIn(
@@ -1149,6 +1164,36 @@ class WorkspaceInspectionTests(unittest.TestCase):
                 "\n".join(source["content"] for source in context["sources"]),
             )
             adaptive_core.validate_repository_context(context)
+
+    def test_large_descendant_rules_do_not_expand_inspection_tool_result(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            for index in range(27):
+                scope = repo / f"crate-{index:02d}"
+                scope.mkdir()
+                (scope / "AGENTS.md").write_text(
+                    f"Scoped rule {index}\n" + ("x" * 10_000),
+                    encoding="utf-8",
+                )
+
+            state = root / "state"
+            result = adaptive_core.inspect_workspace(str(repo), state)
+            encoded = json.dumps(result, ensure_ascii=False).encode("utf-8")
+
+            self.assertEqual(result["repository_context_ref"]["source_count"], 27)
+            self.assertGreater(result["repository_context_ref"]["rule_bytes"], 270_000)
+            self.assertLess(len(encoded), 64_000)
+            hydrated = adaptive_core.hydrate_inspection_repository_context(
+                result,
+                state,
+            )
+            self.assertEqual(
+                hydrated["repository_context"]["source_count"],
+                27,
+            )
 
 
 class CheckRunnerTests(unittest.TestCase):

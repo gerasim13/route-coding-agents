@@ -4,6 +4,11 @@ const PLAN = /*__AI_ROUTER_PLAN__*/ null
 const DELEGATE_TOOL = 'mcp__plugin_ai-router_ai-router__delegate'
 const RECORD_VERDICT_TOOL = 'mcp__plugin_ai-router_ai-router__record_verdict'
 const RUN_CHECK_SUITE_TOOL = 'mcp__plugin_ai-router_ai-router__run_check_suite'
+const EVIDENCE_ATTEMPTS = 1 + (PLAN.execution_limits?.evidence_failovers ?? 1)
+const MAX_FRONTIER_REPLAN_CYCLES =
+  PLAN.execution_limits?.frontier_replan_cycles ?? 3
+const MAX_FINAL_GATE_REPAIR_CYCLES =
+  PLAN.execution_limits?.final_gate_repair_cycles ?? 3
 
 const CONTEXT_RECEIPT_SCHEMA = {
   type: 'object',
@@ -19,7 +24,17 @@ const WORKER_SCHEMA = {
   type: 'object', additionalProperties: false,
   required: ['status', 'summary', 'changed_files', 'checks', 'error', 'context_receipt'],
   properties: {
-    status: { type: 'string', enum: ['COMPLETED', 'FAILED', 'UNAVAILABLE', 'TIMED_OUT', 'BLOCKED'] },
+    status: {
+      type: 'string',
+      enum: [
+        'COMPLETED',
+        'FAILED',
+        'UNAVAILABLE',
+        'TIMED_OUT',
+        'CONTEXT_OVERFLOW',
+        'BLOCKED',
+      ],
+    },
     summary: { type: 'string' },
     changed_files: { type: 'array', items: { type: 'string' } },
     checks: { type: 'array', items: { type: 'string' } },
@@ -277,6 +292,28 @@ function hasValidContextReceipt(result, context) {
       JSON.stringify(expected.rule_digests)
 }
 
+function utf8Bytes(value) {
+  return new TextEncoder().encode(value).length
+}
+
+function routePreflight(route, prompt, context, schema = WORKER_SCHEMA) {
+  const capacity = PLAN.route_capacities?.[route]
+  if (!capacity) return { fits: true, source: 'legacy-plan-without-capacity' }
+  const contextualPrompt = withRepositoryContext(prompt, context)
+  const requestBytes = utf8Bytes(contextualPrompt) +
+    utf8Bytes(JSON.stringify(schema || {})) + 2000
+  const estimatedInputTokens = Math.ceil(requestBytes / 3)
+  return {
+    fits: estimatedInputTokens <= capacity.usable_input_tokens &&
+      requestBytes <= capacity.max_request_bytes,
+    estimated_input_tokens: estimatedInputTokens,
+    usable_input_tokens: capacity.usable_input_tokens,
+    request_bytes: requestBytes,
+    max_request_bytes: capacity.max_request_bytes,
+    source: capacity.source,
+  }
+}
+
 function routeSeed(value) {
   return [...value].reduce(
     (total, character) => (total + character.charCodeAt(0)) % 65536,
@@ -304,6 +341,7 @@ function statusFromRouter(status) {
   if (status === 'completed') return 'COMPLETED'
   if (status === 'unavailable') return 'UNAVAILABLE'
   if (status === 'timed_out') return 'TIMED_OUT'
+  if (status === 'context_overflow') return 'CONTEXT_OVERFLOW'
   return 'FAILED'
 }
 
@@ -344,7 +382,7 @@ async function runExternalWorker(route, role, task, prompt, label, profile) {
     `Call ${DELEGATE_TOOL} EXACTLY ONCE with the JSON arguments below. It is your only available action tool.`,
     'Do not retry inside this agent. A failure must remain visible to the workflow as a separate later agent.',
     'Map the tool result into the requested schema. Use its output as summary. Preserve status faithfully.',
-    `Map router status with this rule: completed=COMPLETED, unavailable=UNAVAILABLE, timed_out=TIMED_OUT, otherwise FAILED.`,
+    'Map router status with this rule: completed=COMPLETED, unavailable=UNAVAILABLE, timed_out=TIMED_OUT, context_overflow=CONTEXT_OVERFLOW, otherwise FAILED.',
     '',
     JSON.stringify(args),
   ].join('\n')
@@ -390,9 +428,32 @@ async function runWorker(route, role, task, objective, evidence, attempt) {
     'Do not modify Git history or publish. Report uncertainty instead of expanding scope.',
     'Return status, concise summary, changed_files, checks actually run, and error.',
   ].filter(Boolean).join('\n\n')
-  return isNative(route)
-    ? runNativeWorker(route, role, task, prompt, label)
-    : runExternalWorker(route, role, task, prompt, label, profile)
+  const context = repositoryContextForTask(task)
+  const preflight = routePreflight(route, prompt, context)
+  if (!preflight.fits) {
+    return {
+      status: 'CONTEXT_OVERFLOW',
+      summary: `local capacity preflight skipped ${route}`,
+      changed_files: [],
+      checks: [],
+      error: JSON.stringify(preflight),
+      context_receipt: expectedContextReceipt(context),
+    }
+  }
+  try {
+    return await (isNative(route)
+      ? runNativeWorker(route, role, task, prompt, label)
+      : runExternalWorker(route, role, task, prompt, label, profile))
+  } catch (error) {
+    return {
+      status: 'FAILED',
+      summary: 'worker agent runtime failed',
+      changed_files: [],
+      checks: [],
+      error: `AGENT_RUNTIME_ERROR:${String(error)}`,
+      context_receipt: expectedContextReceipt(context),
+    }
+  }
 }
 
 async function runDeterministicCheckSuite(taskId, level, checks, sequence) {
@@ -586,15 +647,26 @@ async function runNativeVerifier(route, task, workerRoute, workerResult, attempt
 }
 
 async function runVerifier(route, task, workerRoute, workerResult, attempt, finalGate = false, verificationRole = 'verifier') {
-  return isNative(route)
-    ? runNativeVerifier(route, task, workerRoute, workerResult, attempt, finalGate, verificationRole)
-    : runExternalVerifier(route, task, workerRoute, workerResult, attempt, finalGate, verificationRole)
+  try {
+    return await (isNative(route)
+      ? runNativeVerifier(route, task, workerRoute, workerResult, attempt, finalGate, verificationRole)
+      : runExternalVerifier(route, task, workerRoute, workerResult, attempt, finalGate, verificationRole))
+  } catch (error) {
+    return {
+      verdict: 'FAIL',
+      summary: 'verifier agent runtime failed',
+      findings: [`AGENT_RUNTIME_ERROR:${String(error)}`],
+      checks: [],
+      failure_packet: `AGENT_RUNTIME_ERROR:${String(error)}`,
+      context_receipt: expectedContextReceipt(repositoryContextForTask(task)),
+    }
+  }
 }
 
 async function runEvidenceSummarizer(task, failureEvidence, attempt) {
   const routes = evidenceRoutes(task, attempt)
   const attempts = []
-  for (let index = 0; index < Math.min(routes.length, 3); index += 1) {
+  for (let index = 0; index < Math.min(routes.length, EVIDENCE_ATTEMPTS); index += 1) {
     const route = routes[index]
     const prompt = [
       'Act as a bounded failure-evidence summarizer, not a root-cause diagnostician.',
@@ -606,6 +678,24 @@ async function runEvidenceSummarizer(task, failureEvidence, attempt) {
       'Return the stable failure signature, exact errors, relevant log facts, and a compact lossless summary for a separate strong diagnostician.',
       'Set route_status=OK and route_error=null only for a valid completed summary.',
     ].join('\n\n')
+    const context = repositoryContextForTask(task)
+    const preflight = routePreflight(route, prompt, context, EVIDENCE_SCHEMA)
+    if (!preflight.fits) {
+      attempts.push({
+        route,
+        result: {
+          status: 'BLOCKED',
+          summary: 'local context preflight skipped this evidence route',
+          failure_signature: null,
+          evidence: [],
+          log_path: null,
+          route_status: 'PREFLIGHT_OVERFLOW',
+          route_error: JSON.stringify(preflight),
+          context_receipt: expectedContextReceipt(context),
+        },
+      })
+      continue
+    }
     const args = {
       ...delegationArgs(
         route,
@@ -613,9 +703,9 @@ async function runEvidenceSummarizer(task, failureEvidence, attempt) {
         `${task.id}-evidence-${attempt}-${index + 1}`.slice(0, 64),
         'review',
         prompt,
-        repositoryContextForTask(task),
+        context,
       ),
-      timeout_seconds: 300,
+      timeout_seconds: 120,
     }
     const wrapperPrompt = [
       'You are a transparent one-generation AI Router evidence wrapper.',
@@ -626,14 +716,28 @@ async function runEvidenceSummarizer(task, failureEvidence, attempt) {
       '',
       JSON.stringify(args),
     ].join('\n')
-    const result = await agent(wrapperPrompt, {
-      label: `log-summarizer:${task.id}:${route}:a${attempt}:f${index + 1}`,
-      phase: 'Triage',
-      schema: EVIDENCE_SCHEMA,
-      model: 'haiku',
-      agentType: 'ai-router:external-worker',
-      maxTurns: 4,
-    })
+    let result
+    try {
+      result = await agent(wrapperPrompt, {
+        label: `log-summarizer:${task.id}:${route}:a${attempt}:f${index + 1}`,
+        phase: 'Triage',
+        schema: EVIDENCE_SCHEMA,
+        model: 'haiku',
+        agentType: 'ai-router:external-worker',
+        maxTurns: 4,
+      })
+    } catch (error) {
+      result = {
+        status: 'BLOCKED',
+        summary: 'evidence summarizer runtime failed',
+        failure_signature: 'agent-runtime-error',
+        evidence: [],
+        log_path: null,
+        route_status: 'MALFORMED',
+        route_error: `AGENT_RUNTIME_ERROR:${String(error)}`,
+        context_receipt: expectedContextReceipt(repositoryContextForTask(task)),
+      }
+    }
     attempts.push({ route, result })
     if (
       result?.route_status === 'OK' &&
@@ -716,9 +820,26 @@ async function runDiagnosis(task, failureEvidence, attempt) {
   const start = Math.min(attempt - 1, task.diagnosis_routes.length - 1)
   for (let index = start; index < task.diagnosis_routes.length; index += 1) {
     const route = task.diagnosis_routes[index]
-    const result = isNative(route)
-      ? await runNativeDiagnosis(route, task, failureEvidence, index + 1)
-      : await runExternalDiagnosis(route, task, failureEvidence, index + 1)
+    let result
+    try {
+      result = isNative(route)
+        ? await runNativeDiagnosis(route, task, failureEvidence, index + 1)
+        : await runExternalDiagnosis(route, task, failureEvidence, index + 1)
+    } catch (error) {
+      result = {
+        status: 'BLOCKED',
+        cause: 'diagnostician agent runtime failed',
+        confidence: 'low',
+        suspected_paths: [],
+        summary: `AGENT_RUNTIME_ERROR:${String(error)}`,
+        failure_signature: 'agent-runtime-error',
+        recommended_fix: '',
+        repair_tier: 'frontier',
+        scope_status: 'IN_SCOPE',
+        blocker: `AGENT_RUNTIME_ERROR:${String(error)}`,
+        context_receipt: expectedContextReceipt(repositoryContextForTask(task)),
+      }
+    }
     results.push({ route, result })
     if (
       result?.status === 'DIAGNOSED' &&
@@ -820,9 +941,22 @@ async function runNativeReplanner(route, task, evidence, cycle) {
 }
 
 async function runReplanner(route, task, evidence, cycle) {
-  const result = await (isNative(route)
-    ? runNativeReplanner(route, task, evidence, cycle)
-    : runExternalReplanner(route, task, evidence, cycle))
+  let result
+  try {
+    result = await (isNative(route)
+      ? runNativeReplanner(route, task, evidence, cycle)
+      : runExternalReplanner(route, task, evidence, cycle))
+  } catch (error) {
+    result = {
+      can_progress: false,
+      revised_objective: '',
+      approach_fingerprint: '',
+      rationale: 'frontier replanner agent runtime failed',
+      additional_checks: [],
+      blocker: `AGENT_RUNTIME_ERROR:${String(error)}`,
+      context_receipt: expectedContextReceipt(repositoryContextForTask(task)),
+    }
+  }
   if (hasValidContextReceipt(result, repositoryContextForTask(task))) return result
   return {
     can_progress: false,
@@ -973,7 +1107,7 @@ async function runTask(task) {
       routeIndex += 1
       continue
     }
-    if (worker.status === 'UNAVAILABLE') {
+    if (worker.status === 'UNAVAILABLE' || worker.status === 'CONTEXT_OVERFLOW') {
       evidence.push({ route: workerRoute, failure: worker.error || worker.summary || 'route unavailable' })
       routeIndex += 1
       continue
@@ -1014,7 +1148,7 @@ async function runTask(task) {
   const frontierRoute = task.routes[task.routes.length - 1]
   const seenApproaches = new Set()
   let cycle = 0
-  while (true) {
+  while (cycle < MAX_FRONTIER_REPLAN_CYCLES) {
     cycle += 1
     const replan = await runReplanner(frontierRoute, task, evidence, cycle)
     if (!replan || !replan.can_progress) {
@@ -1031,7 +1165,11 @@ async function runTask(task) {
     }
     attempt += 1
     const worker = await runWorker(frontierRoute, 'repair', task, objective, evidence, attempt)
-    if (!worker || worker.status === 'UNAVAILABLE') {
+    if (
+      !worker ||
+      worker.status === 'UNAVAILABLE' ||
+      worker.status === 'CONTEXT_OVERFLOW'
+    ) {
       evidence.push({ frontier_cycle: cycle, replan, worker })
       continue
     }
@@ -1062,6 +1200,15 @@ async function runTask(task) {
       diagnosis: diagnosed.diagnosis,
     })
     if (diagnosed.terminal) return { ...diagnosed.terminal, evidence }
+  }
+  return {
+    status: 'BLOCKED',
+    task_id: task.id,
+    blocker: (
+      `frontier repair cycle budget exhausted after ${MAX_FRONTIER_REPLAN_CYCLES} ` +
+      'materially distinct approaches; preserve the evidence and continue natively or replan'
+    ),
+    evidence,
   }
 }
 
@@ -1137,9 +1284,14 @@ async function runNativeCalibration(route, completedIds, remainingTasks, taskRes
 }
 
 async function runCalibrationRoute(route, completedIds, remainingTasks, taskResults, wave, priorEvidence = []) {
-  const result = await (isNative(route)
-    ? runNativeCalibration(route, completedIds, remainingTasks, taskResults, wave, priorEvidence)
-    : runExternalCalibration(route, completedIds, remainingTasks, taskResults, wave, priorEvidence))
+  let result
+  try {
+    result = await (isNative(route)
+      ? runNativeCalibration(route, completedIds, remainingTasks, taskResults, wave, priorEvidence)
+      : runExternalCalibration(route, completedIds, remainingTasks, taskResults, wave, priorEvidence))
+  } catch {
+    return null
+  }
   return hasValidContextReceipt(result, repositoryContextForTask(null))
     ? result
     : null
@@ -1395,7 +1547,7 @@ async function runFinalGate(taskResults) {
   const seenFailurePackets = new Set()
   let cycle = 0
   let verifierAttempt = 0
-  while (true) {
+  while (cycle < MAX_FINAL_GATE_REPAIR_CYCLES) {
     cycle += 1
     const regression = await runCheckLevel(finalTask, 'regression', cycle * 1000)
     const regressionFailure = firstNonGreen(regression)
@@ -1501,6 +1653,14 @@ async function runFinalGate(taskResults) {
     if (!repair || repair.status !== 'VERIFIED') {
       return { status: 'BLOCKED', gates, repair, cycles: cycle }
     }
+  }
+  return {
+    status: 'BLOCKED',
+    blocker: (
+      `final-gate repair cycle budget exhausted after ${MAX_FINAL_GATE_REPAIR_CYCLES} ` +
+      'distinct verified repair attempts'
+    ),
+    cycles: cycle,
   }
 }
 

@@ -65,10 +65,11 @@ The planning workflow allows:
 - one near-wave plan;
 - one tactical correction;
 - one final independent critic;
-- a 180-second timeout for each external attempt;
+- a 120-second timeout for each external attempt;
 - at most eight turns for each native Claude planning agent.
 
-A route may fail over to at most two adequate providers in the same phase.
+A route may fail over to one adequate provider in the same phase. One
+architecture planning graph may perform at most twelve model calls.
 Failover does not consume a semantic correction round. Wall-clock reads are
 forbidden inside resumable Claude Workflow scripts, so the graph never uses
 `Date.now()` or `new Date()`.

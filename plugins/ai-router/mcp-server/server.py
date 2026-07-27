@@ -13,6 +13,7 @@ from adaptive_core import (
     attach_repository_context,
     bind_prepared_plan,
     checkpoint_session,
+    hydrate_inspection_repository_context,
     inspect_workspace,
     json_digest,
     planning_compilation_policy,
@@ -30,6 +31,7 @@ from router_core import (
     compile_planning_workflow,
     compile_workflow,
     health,
+    model_capacity,
     prepare_plan,
     record_verdict,
     resolved_model,
@@ -105,7 +107,7 @@ TOOLS = [
     },
     {
         "name": "inspect_workspace",
-        "description": "Perform a lightweight, non-generating workspace inspection and discover candidate test commands without executing them or reading secret files.",
+        "description": "Perform a bounded non-generating workspace inspection. Returns a compact repository map and exact-rule manifest reference; full rule contents remain in a private MCP artifact and are hydrated only while compiling scoped workflow prompts.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -171,7 +173,7 @@ TOOLS = [
     },
     {
         "name": "route_catalog",
-        "description": "List AI Router route aliases, capability levels, provider identities, premium gates, and resolved local model names. This does not call a model.",
+        "description": "List AI Router route aliases, capability levels, provider identities, premium gates, resolved models, effort, and conservative or overridden request capacities. This does not call a model.",
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
@@ -373,6 +375,7 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                     "native_claude_workflow": route.native,
                     "model": resolved_model(alias),
                     "effort": route.effort,
+                    "capacity": model_capacity(alias),
                 }
             )
         return _text_result({"routes": routes})
@@ -392,6 +395,9 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             request = {}
         else:
             request = dict(request)
+        inspection = request.get("inspection")
+        if isinstance(inspection, dict):
+            request["inspection"] = hydrate_inspection_repository_context(inspection)
         policy = planning_compilation_policy(str(request.get("session_id") or ""))
         request.update(policy)
         compiled = compile_planning_workflow(
@@ -460,7 +466,7 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any] | None:
         result = {
             "protocolVersion": request.get("params", {}).get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "ai-router", "version": "0.9.4"},
+            "serverInfo": {"name": "ai-router", "version": "0.10.0"},
         }
     elif method == "ping":
         result = {}
