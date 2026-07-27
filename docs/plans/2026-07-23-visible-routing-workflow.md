@@ -48,13 +48,15 @@
 
 The repository becomes a Claude Code plugin plus a portable compatibility skill.
 
-1. The `/ai-router:workflow` skill starts a durable workflow-only controller and performs one non-generating worktree inspection.
+1. The `/ai-router:workflow` skill starts a durable registered-graph controller and performs one non-generating worktree inspection.
 2. A builder compiles one registered Planning Workflow whose visible agents produce and independently challenge the structured `RoutePlan`.
 3. The validator verifies that the exact returned plan digest is prepared before it is shown for approval.
 4. A second builder compiles the registered Execution Workflow, and Claude's native Workflow approval card provides the one execution confirmation before implementation agents run.
 5. Each external worker or verifier is a minimal Claude workflow agent that performs exactly one typed MCP delegation.
 6. Native Claude workers use the selected Claude model directly and do not make an external delegation.
-7. A plugin hook rejects direct controller execution, inline workflows, and script digest changes while allowing registered workflow agents.
+7. A plugin hook validates registered router Workflow digests and routed
+   delegate contracts. It never intercepts ordinary Claude tools or unrelated
+   native Workflows; native fallback is allowed but is not router-verified.
 8. The MCP router records normalized usage metadata and returns it with the model result.
 9. Claude `/workflows` remains the primary live progress and inspection UI. `/ai-router:usage` provides cross-provider accounting for routed calls.
 

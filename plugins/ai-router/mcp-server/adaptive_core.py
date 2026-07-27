@@ -106,7 +106,7 @@ GENERATED_DIRS = {
     "node_modules",
     "target",
 }
-CONTROLLER_MODE = "workflow-only"
+CONTROLLER_MODE = "non-blocking-workflow"
 CONTROLLER_PROTOCOL_VERSION = 12
 MAX_PLANNING_PASSES = 2
 WORKFLOW_STALE_AFTER_SECONDS = 15 * 60
@@ -119,20 +119,7 @@ RETRYABLE_WORKFLOW_BLOCKER_PREFIXES = (
     "PROVIDER_UNAVAILABLE",
     "STALE_WORKFLOW",
 )
-CONTROLLER_BLOCKED_TOOLS = {
-    "Agent",
-    "Bash",
-    "Edit",
-    "NotebookEdit",
-    "Task",
-    "WorktreeCreate",
-    "Write",
-}
 ROUTER_MCP_PREFIX = "mcp__plugin_ai-router_ai-router__"
-DIRECT_GENERATION_MCP_PREFIXES = (
-    "mcp__codex__",
-    "mcp__gemini-cli__",
-)
 
 REPOSITORY_RULE_NAMES = ("AGENTS.md", "CLAUDE.md", "CONTEXT.md")
 MAX_REPOSITORY_RULE_BYTES = 262_144
@@ -1018,43 +1005,6 @@ def _mark_stale_workflow(
         _release_workflow_lease(payload, state)
 
 
-def _registered_workflow_agent_kind(
-    payload: dict[str, Any],
-    tool_use_id: Any,
-) -> str | None:
-    if not isinstance(tool_use_id, str) or not re.fullmatch(
-        r"toolu_[A-Za-z0-9_-]{8,}",
-        tool_use_id,
-    ):
-        return None
-    needle = f'"id":"{tool_use_id}"'.encode()
-    for kind in ("planning", "execution"):
-        contract = payload["controller"].get(kind)
-        if not isinstance(contract, dict) or contract.get("status") not in {
-            "launched",
-            "running",
-        }:
-            continue
-        agent_directory = _workflow_agent_directory(contract)
-        if agent_directory is None or not agent_directory.is_dir():
-            continue
-        try:
-            agent_transcripts = sorted(agent_directory.glob("agent-*.jsonl"))[-256:]
-        except OSError:
-            continue
-        for agent_transcript in agent_transcripts:
-            try:
-                with agent_transcript.open("rb") as handle:
-                    handle.seek(0, os.SEEK_END)
-                    size = handle.tell()
-                    handle.seek(max(0, size - 262_144))
-                    if needle in handle.read(262_144):
-                        return kind
-            except OSError:
-                continue
-    return None
-
-
 def _reconcile_controller(payload: dict[str, Any], state: Path) -> bool:
     changed = False
     controller = payload["controller"]
@@ -1264,18 +1214,19 @@ def _recovery_directive(payload: dict[str, Any]) -> str:
     state = str(payload.get("state"))
     controller = payload.get("controller") or {}
     prefix = (
-        f"AI Router workflow-only session {payload.get('session_id')} is {state}. "
-        "The main conversation must not use Bash, Edit, Write, Agent, Task, "
-        "worktree creation, direct model MCP calls, or inline Workflow scripts. "
+        f"AI Router session {payload.get('session_id')} is {state}. "
+        "The registered graph may be resumed as described below. Ordinary Claude "
+        "tools and unrelated native Workflows remain available; work completed "
+        "outside the registered graph must not be reported as router-verified. "
     )
     if state == "VERIFIED":
         return f"AI Router session is {state}; no controller gate remains active."
     if state == "BLOCKED":
         return (
             prefix
-            + "The router stopped on a concrete blocker. Direct execution remains disabled "
-            "for this workflow-only session. Start a replacement AI Router session to retry "
-            "or change the objective; never bypass the graph with Bash, Agent, or codex exec."
+            + "The router stopped on a concrete blocker. Continue natively if that is "
+            "the user's choice, or start a replacement AI Router session to retry the "
+            "registered protocol. The plugin never locks the worktree."
         )
     if state == "AWAITING_USER_DECISION":
         return (
@@ -1353,7 +1304,11 @@ def _recovery_directive(payload: dict[str, Any]) -> str:
             )
         if execution.get("status") in {"launched", "running"}:
             return prefix + "Wait for the registered Execution Workflow and inspect it through /workflows."
-        return prefix + "Recompile or resume the registered Execution Workflow; never fall back to direct execution."
+        return (
+            prefix
+            + "Recompile or resume the registered Execution Workflow to preserve "
+            "router verification, or continue natively if the user chooses."
+        )
     if state == "AWAITING_SCOPE_APPROVAL":
         return prefix + "Present the exact scope amendment; after approval, replan through a registered Planning Workflow."
     return prefix + "Call session_status and follow the registered controller state."
@@ -1741,18 +1696,26 @@ def controller_tool_decision(
         script_path = tool_input.get("scriptPath")
         if not isinstance(script_path, str) or not script_path:
             return {
-                "allow": False,
-                "reason": "AI Router blocks inline Workflow scripts; call the MCP compiler and launch its exact scriptPath.",
+                "allow": True,
+                "reason": "non-router native Workflow; AI Router does not monopolize Workflow",
             }
         canonical_script = str(Path(script_path).expanduser().resolve())
-        state = str(payload.get("state"))
-        kind = "execution" if state in {"READY_FOR_APPROVAL", "EXECUTING"} else "planning"
-        contract = payload["controller"].get(kind)
-        if not isinstance(contract, dict) or contract.get("script_path") != canonical_script:
+        matching = next(
+            (
+                (kind, contract)
+                for kind in ("planning", "execution")
+                for contract in (payload["controller"].get(kind),)
+                if isinstance(contract, dict)
+                and contract.get("script_path") == canonical_script
+            ),
+            None,
+        )
+        if matching is None:
             return {
-                "allow": False,
-                "reason": f"AI Router requires the registered {kind} workflow scriptPath.",
+                "allow": True,
+                "reason": "unrelated native Workflow; AI Router does not monopolize Workflow",
             }
+        kind, contract = matching
         if contract.get("status") not in {"compiled", "launched", "running", "failed"}:
             return {
                 "allow": False,
@@ -1778,7 +1741,6 @@ def controller_tool_decision(
                 ),
             }
         return {"allow": True, "reason": f"registered {kind} workflow"}
-    direct_generation_mcp = tool_name.startswith(DIRECT_GENERATION_MCP_PREFIXES)
     direct_router_delegate = tool_name == f"{ROUTER_MCP_PREFIX}delegate"
     if direct_router_delegate:
         delegate_workflow_id = tool_input.get("workflow_id")
@@ -1828,22 +1790,7 @@ def controller_tool_decision(
                 "registered Workflow contract for this worktree."
             ),
         }
-    if tool_name in CONTROLLER_BLOCKED_TOOLS:
-        workflow_agent_kind = _registered_workflow_agent_kind(
-            payload,
-            hook_input.get("tool_use_id"),
-        )
-        if workflow_agent_kind is not None:
-            return {
-                "allow": True,
-                "reason": f"registered {workflow_agent_kind} workflow agent tool",
-            }
-    if tool_name in CONTROLLER_BLOCKED_TOOLS or direct_generation_mcp:
-        return {
-            "allow": False,
-            "reason": _recovery_directive(payload),
-        }
-    return {"allow": True, "reason": "controller-safe tool"}
+    return {"allow": True, "reason": "AI Router never blocks ordinary Claude tools"}
 
 
 def recovery_context(

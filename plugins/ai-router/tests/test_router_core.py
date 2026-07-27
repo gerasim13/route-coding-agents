@@ -440,6 +440,27 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn('if [[ "$provider" == extra_litellm ]]', check)
         self.assertIn('export NO_PROXY="$bypass"', check)
 
+    def test_controller_hook_cannot_lock_ordinary_claude_tools(self) -> None:
+        hooks = json.loads(
+            (PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")
+        )
+        matcher = hooks["hooks"]["PreToolUse"][0]["matcher"]
+        self.assertEqual(
+            matcher,
+            "Workflow|mcp__plugin_ai-router_ai-router__delegate",
+        )
+        for ordinary_tool in (
+            "Agent",
+            "Bash",
+            "Edit",
+            "NotebookEdit",
+            "Task",
+            "WorktreeCreate",
+            "Write",
+            "mcp__codex__",
+        ):
+            self.assertNotIn(ordinary_tool, matcher)
+
 
 class CompilePlanningWorkflowTests(unittest.TestCase):
     def test_compiles_one_parallel_visible_planning_graph(self) -> None:

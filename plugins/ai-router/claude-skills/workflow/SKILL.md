@@ -12,10 +12,10 @@ fast path for users who already supplied bounded scope and acceptance intent.
 It skips speculative routed discovery, not registered planning or independent
 criticism.
 
-The main conversation is a controller. Never implement, invoke direct model
-MCP tools, create an inline Workflow, create a worktree, or use direct
-`Agent`, `Task`, `Bash`, `Edit`, or `Write`. Plugin hooks enforce this contract
-for the active session.
+The main conversation is a controller for router-verified work. Plugin hooks
+validate only the router's own registered Workflow and delegate contracts and
+never intercept ordinary Claude tools or unrelated native Workflows. If the
+user chooses native work, continue without claiming router verification.
 
 ## Start and inspect
 
@@ -91,8 +91,7 @@ After notification or compact/resume, call `session_status`. `WAVE_COMPLETE`
 returns the same session to `CONTRACT_LOCKED`; ordinary “continue” compiles the
 next one-or-two-task planning wave automatically. `WAVE_REPLAN_REQUIRED`
 replans the immediate wave from evidence. `ARCHITECTURE_AMENDMENT_REQUIRED`
-permits one bounded contract amendment. Continue only through registered
-workflow scripts until `VERIFIED`, `AWAITING_SCOPE_APPROVAL`, or a concrete
-`BLOCKED`. `BLOCKED` does not disable workflow-only enforcement; retry by
-starting a replacement AI Router session, never by invoking a direct worker or
-`codex exec`.
+permits one bounded contract amendment. Continue through registered workflow
+scripts when router verification is required. `BLOCKED` remains inspectable
+but never locks the worktree; continue natively when the user chooses, or
+retry with a replacement AI Router session.

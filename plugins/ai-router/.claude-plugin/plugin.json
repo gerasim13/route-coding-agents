@@ -1,7 +1,7 @@
 {
   "name": "ai-router",
   "displayName": "AI Router",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Visible, grilled, verified multi-model coding workflows for Claude Code.",
   "author": {
     "name": "gerasim13",

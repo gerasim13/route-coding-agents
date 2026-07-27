@@ -22,7 +22,7 @@ native planning agent. A single user-authority question may cause one
 finalizing pass inside that wave. Technical uncertainty becomes explicit
 reversible assumptions. Every model call, deterministic check-suite,
 calibrator, diagnostician, verifier, repair, and replan is visible. Controller
-hooks prevent silent serial fallback and persist campaign state across
+hooks validate the router's own registered actions and persist campaign state across
 `/compact`. Inspect all graphs through `/workflows`. Use
 `/ai-router:workflow <precise software task>` only as the expert fast path.
 
@@ -40,14 +40,18 @@ Outside Claude, reproduce the same task graph with the harness's native subagent
 - Do not let workers commit, push, merge, rebase, reset, clean, stash, or publish.
 - Require explicit approval and a dollar cap for premium routes.
 - Make every generation a separate visible agent/task. Never hide retries inside a script or MCP call.
-- In Claude, admit only registered Planning and Execution Workflow scripts; never use inline workflows or direct controller execution.
+- In Claude, prefer registered Planning and Execution Workflow scripts. The
+  plugin must never block ordinary Claude tools or unrelated native Workflows;
+  work performed outside the graph is simply not router-verified.
 - Treat every observed failure as active work. “Pre-existing” is provenance, not permission to ignore it.
 - Require the complete mandatory regression suite to be green before success.
 - Skip grill for routine plans; require completed adversarial grill with no open blockers for strong/frontier plans.
 - Validate macro architecture before detailing tasks, and detail only the next one or two tasks.
 - Bound planning to two macro drafts, one tactical correction, two visible provider failovers per node, 180 seconds per external attempt, and eight native-agent turns.
 - Bound each wave's planning cycle to two complete graphs: initial plus one finalizing pass. Never perform manual controller discovery between them.
-- Keep workflow-only enforcement active after `BLOCKED`; retry through a replacement router session, never through direct execution.
+- Keep `BLOCKED` state inspectable, but never use it to lock the worktree.
+  Continue natively when the user chooses, or retry through a replacement
+  router session.
 - Route discovery, dependency mapping, test inventory, log compression, and failure evidence through visible low-cost agents; the controller must not absorb that work.
 - Resolve applicable root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, and
   explicit Markdown imports before planning. Send their exact scoped content

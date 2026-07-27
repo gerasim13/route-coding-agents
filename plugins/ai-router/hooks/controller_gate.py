@@ -102,7 +102,7 @@ def _deny(reason: str) -> None:
 def pre_tool(hook_input: dict[str, Any]) -> None:
     decision = controller_tool_decision(hook_input)
     if not decision.get("allow", True):
-        _deny(str(decision.get("reason") or "AI Router workflow-only controller denied this tool."))
+        _deny(str(decision.get("reason") or "AI Router rejected an invalid registered-router action."))
 
 
 def post_tool(hook_input: dict[str, Any]) -> None:

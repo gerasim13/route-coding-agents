@@ -528,7 +528,7 @@ class AdaptiveSessionTests(unittest.TestCase):
             self.assertEqual(planning["runtime_status"], "stale")
             self.assertEqual(planning["retryable_failure"], "STALE_WORKFLOW")
 
-    def test_blocked_router_session_still_denies_direct_codex_by_transcript(self) -> None:
+    def test_blocked_router_session_never_locks_direct_work_by_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo = root / "repo"
@@ -537,7 +537,7 @@ class AdaptiveSessionTests(unittest.TestCase):
             unrelated_cwd = root / "controller-cwd"
             unrelated_cwd.mkdir()
             state = root / "state"
-            session = adaptive_core.start_session("Stay workflow-only", str(repo), state)
+            session = adaptive_core.start_session("Keep recovery non-blocking", str(repo), state)
             script = state / "planning.js"
             script.parent.mkdir(parents=True, exist_ok=True)
             script.write_text("return {}\n", encoding="utf-8")
@@ -572,8 +572,8 @@ class AdaptiveSessionTests(unittest.TestCase):
                 },
                 state,
             )
-            self.assertFalse(decision["allow"])
-            self.assertIn("Direct execution remains disabled", decision["reason"])
+            self.assertTrue(decision["allow"])
+            self.assertIn("never blocks ordinary Claude tools", decision["reason"])
             recovery = adaptive_core.recovery_context(
                 str(unrelated_cwd),
                 state,
@@ -775,7 +775,7 @@ class AdaptiveSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "digest changed"):
                 adaptive_core.registered_route_plan(session["session_id"], state)
 
-    def test_controller_gate_blocks_serial_main_execution_but_allows_registered_graph(self) -> None:
+    def test_controller_gate_is_non_blocking_except_for_registered_router_actions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo = root / "repo"
@@ -789,16 +789,16 @@ class AdaptiveSessionTests(unittest.TestCase):
                 "tool_name": "Bash",
                 "tool_input": {"command": "codex exec 'implement it'"},
             }
-            denied = adaptive_core.controller_tool_decision(main_hook, state)
-            self.assertFalse(denied["allow"])
-            self.assertIn("workflow-only", denied["reason"])
+            direct = adaptive_core.controller_tool_decision(main_hook, state)
+            self.assertTrue(direct["allow"])
+            self.assertIn("never blocks ordinary Claude tools", direct["reason"])
 
             inline = adaptive_core.controller_tool_decision(
                 {**main_hook, "tool_name": "Workflow", "tool_input": {"script": "return {}"}},
                 state,
             )
-            self.assertFalse(inline["allow"])
-            self.assertIn("inline Workflow", inline["reason"])
+            self.assertTrue(inline["allow"])
+            self.assertIn("does not monopolize Workflow", inline["reason"])
 
             unregistered_delegate = adaptive_core.controller_tool_decision(
                 {
@@ -963,7 +963,7 @@ class AdaptiveSessionTests(unittest.TestCase):
             self.assertTrue(decision["allow"])
             self.assertIn("registered execution", decision["reason"])
 
-    def test_controller_gate_recovers_registered_native_agent_tool_by_tool_use_id(self) -> None:
+    def test_controller_gate_never_blocks_ordinary_tools_by_tool_use_id(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo = root / "repo"
@@ -1024,13 +1024,20 @@ class AdaptiveSessionTests(unittest.TestCase):
                 state,
             )
             self.assertTrue(registered_agent["allow"])
-            self.assertIn("registered execution workflow agent", registered_agent["reason"])
+            self.assertIn(
+                "never blocks ordinary Claude tools",
+                registered_agent["reason"],
+            )
 
             unregistered_main = adaptive_core.controller_tool_decision(
                 {**main_hook, "tool_use_id": "toolu_unregistered_main_123"},
                 state,
             )
-            self.assertFalse(unregistered_main["allow"])
+            self.assertTrue(unregistered_main["allow"])
+            self.assertIn(
+                "never blocks ordinary Claude tools",
+                unregistered_main["reason"],
+            )
 
 
 class WorkspaceInspectionTests(unittest.TestCase):

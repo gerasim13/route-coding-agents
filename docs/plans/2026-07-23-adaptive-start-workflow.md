@@ -1,9 +1,9 @@
 # Adaptive AI Router Start Workflow
 
-Status: Accepted design, amended after live workflow failure
+Status: Accepted design, amended after live workflow failure and controller lockout
 Date: 2026-07-23
 
-## Workflow-only enforcement amendment
+## Registered-action validation amendment
 
 A live run proved that prompt instructions alone do not guarantee the accepted
 workflow. The controller launched several small inline planning workflows,
@@ -11,22 +11,26 @@ never called `prepare_plan` or `compile_workflow`, lost its skill attribution
 after compaction, and then implemented through direct `Bash`, `Write`, `Edit`,
 and background `codex exec` calls.
 
-The accepted design therefore uses structural enforcement:
+The accepted design therefore validates the router's own registered actions:
 
 - planning runs as one registered native Planning Workflow graph per
   interaction boundary;
 - implementation runs only as a registered compiled Execution Workflow graph;
-- the main conversation is a controller and cannot invoke direct model
-  delegates, shell execution, edits, worktree creation, or inline workflows
-  while an adaptive session is active;
 - `READY_FOR_APPROVAL` requires a completed registered planning workflow whose
   RoutePlan digest matches the prepared plan;
 - `EXECUTING` requires a registered compiled execution script and digest;
-- plugin hooks admit only registered workflow scripts from the main
-  conversation while allowing their visible workflow agents to use their
-  declared tools;
+- plugin hooks validate only a matching registered Workflow script and the
+  router's own delegate contract;
+- ordinary Claude tools, direct Codex use, and unrelated native Workflows are
+  never intercepted. Work outside the graph is not router-verified;
 - compact and resume hooks restore the durable controller state and exact next
   action from MCP state rather than relying on the compacted conversation.
+
+The previous fail-closed hook intercepted `Edit`, `Write`, `Bash`, `Agent`, and
+unrelated native Workflows. A live session became unable to add even a first
+test after the user explicitly chose native execution. That lockout behavior is
+rejected: router failure may stop router verification, but must never stop
+ordinary development work.
 
 ## Context
 
@@ -459,7 +463,7 @@ Workflow itself resumes across Claude sessions.
 
 | Component | Responsibility |
 |---|---|
-| Adaptive Controller | `/ai-router:start-workflow`, workflow-only state transitions, user questions |
+| Adaptive Controller | `/ai-router:start-workflow`, registered graph state transitions, user questions |
 | Local Inspector | Non-generating repository and test discovery |
 | Discovery Router | Bounded tasks and tier selection |
 | Planning Workflow Compiler | One initial registered graph and at most one finalizing graph after a consolidated user-authority decision |
@@ -467,7 +471,7 @@ Workflow itself resumes across Claude sessions.
 | Check Runner | Commands, timeouts, leases, fingerprints, structured evidence |
 | Failure Controller | Signatures, diagnosis, repair, escalation |
 | Execution Workflow Compiler | Digest-bound approved execution graph |
-| Controller Hook | Blocks direct main-session execution and restores state after compact |
+| Controller Hook | Validates registered router actions and restores state after compact without blocking ordinary tools |
 | Usage Store | Tokens, known API cost, verdicts |
 | Worktree Lock | One active build workflow per worktree |
 
@@ -603,8 +607,9 @@ and manual.
     decisions interrupt the user.
 26. Prompt-only workflow compliance was rejected after a live run bypassed
     `prepare_plan` and `compile_workflow`.
-27. Inline workflows and direct main-session execution are denied while a
-    workflow-only session is active.
+27. The router validates only its own registered Workflow and delegate actions.
+    It never denies ordinary tools or unrelated native Workflows; work outside
+    the graph is simply not router-verified.
 28. A prepared RoutePlan must match the SHA-256 digest returned by the
     registered Planning Workflow.
 29. Compact and resume recover the exact MCP controller action instead of

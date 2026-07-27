@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|NotebookEdit|Agent|Task|Workflow|WorktreeCreate|mcp__codex__.*|mcp__gemini-cli__.*|mcp__plugin_ai-router_ai-router__delegate",
+        "matcher": "Workflow|mcp__plugin_ai-router_ai-router__delegate",
         "hooks": [
           {
             "type": "command",

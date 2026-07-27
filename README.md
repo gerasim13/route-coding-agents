@@ -17,7 +17,8 @@ visible Claude Code Dynamic Workflows:
 - exact root/nested repository-agent rules passed to every model-backed node,
   with a required context receipt;
 - one inspectable workflow agent for every model call;
-- a workflow-only controller hook that blocks silent serial fallback;
+- a non-blocking hook that validates the router's own registered actions
+  without intercepting ordinary Claude tools or unrelated native Workflows;
 - compact/resume recovery from durable MCP state;
 - batched deterministic test-suite nodes with per-command evidence, plus independent verification after every worker;
 - visible low-cost log compression before strong root-cause diagnosis;
@@ -83,12 +84,14 @@ Execution Workflow. Use
 
 Use `/workflows` before and after approval to inspect planning, workers,
 deterministic checks, calibrators, diagnosticians, verifiers, repairs, prompts,
-results, time, and Claude tokens. While a router session is active, plugin
-hooks reject direct main-session `Bash`/edits/model delegation, inline workflow
-scripts, and script digest changes. Compact and resume restore the exact
+results, time, and Claude tokens. Plugin hooks validate only AI Router's own
+registered Workflow script digest and routed delegate contract. They never
+block `Bash`, edits, Agents, direct Codex use, or an unrelated native Workflow;
+leaving the registered graph simply forfeits router verification for that
+work. Compact and resume restore the exact
 controller action, locked architecture, wave index, and calibration evidence
 from durable state. A concrete `BLOCKED` result keeps this
-gate active, so it cannot silently fall back to `codex exec`. After a plugin upgrade, ordinary
+state available for inspection without locking the worktree. After a plugin upgrade, ordinary
 “continue” detects an old workflow protocol and recompiles the registered graph
 inside the same session.
 Use `/ai-router:usage` for routed external usage and known API cost.

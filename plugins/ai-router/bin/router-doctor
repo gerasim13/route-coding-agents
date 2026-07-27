@@ -78,9 +78,9 @@ plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [[ -r "$plugin_root/hooks/hooks.json" ]] \
   && jq -e '.hooks.PreToolUse[]? | select(.matcher | contains("Workflow"))' "$plugin_root/hooks/hooks.json" >/dev/null 2>&1 \
   && [[ -r "$plugin_root/hooks/controller_gate.py" ]]; then
-  pass 'AI Router workflow-only controller hook'
+  pass 'AI Router non-blocking registered-action hook'
 else
-  fail 'AI Router workflow-only controller hook missing'
+  fail 'AI Router registered-action hook missing'
 fi
 
 if [[ -r "$plugin_root/agents/external-worker.md" ]] \

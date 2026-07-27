@@ -5,16 +5,16 @@ argument-hint: "<rough software goal>"
 disable-model-invocation: true
 ---
 
-# Start a workflow-only AI Router session
+# Start a visible AI Router workflow
 
 Treat `$ARGUMENTS` as the rough goal in the current worktree. Never create
 another worktree. The main conversation is a controller, not a worker.
 
-All model generations must run inside a registered native Workflow graph.
-Never use direct `Agent`, `Task`, model MCP, `codex exec`, inline `Workflow`,
-`Bash`, `Edit`, or `Write` calls from the controller. Plugin hooks enforce this
-while the session is active. Workflow agents retain only the tools declared by
-their compiled graph.
+For router-verified work, run model generations inside a registered native
+Workflow graph. Plugin hooks validate only the router's own registered
+Workflow and delegate contracts. They never intercept direct `Agent`, `Task`,
+model MCP, `codex exec`, inline `Workflow`, `Bash`, `Edit`, or `Write` calls.
+If the user chooses native work, continue without claiming router verification.
 
 ## Load and recover the controller
 
@@ -237,11 +237,12 @@ prompt. It reconciles the registered native run:
 - `AWAITING_SCOPE_APPROVAL`: show exact required new paths, then replan through
   another registered Planning Workflow after approval;
 - `BLOCKED`: only for a real external blocker, unavailable user authority, or
-  exhausted independent frontier approaches. Workflow-only enforcement remains
-  active in this state; start a replacement AI Router session to retry or
-  change the objective, never fall back to direct execution;
-- failed/cancelled workflow engine run: recompile or resume a registered graph;
-  never fall back to direct sequential execution.
+  exhausted independent frontier approaches. The state remains inspectable but
+  never locks the worktree. Continue natively when the user chooses, or start a
+  replacement AI Router session to retry or change the objective;
+- failed/cancelled workflow engine run: recompile or resume a registered graph
+  to preserve router verification. If the user chooses native execution,
+  continue without claiming that work as router-verified.
 
 If the conversation context becomes large after architecture or any wave,
 briefly tell the user it is safe to run `/compact`. After compact, ordinary
