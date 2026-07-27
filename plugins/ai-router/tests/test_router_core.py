@@ -512,7 +512,12 @@ class CompilePlanningWorkflowTests(unittest.TestCase):
             self.assertNotIn("new Date(", source)
             self.assertNotIn("Math.random(", source)
             self.assertNotIn("setTimeout(", source)
-            self.assertIn("const NATIVE_MAX_TURNS = 8", source)
+            self.assertIn(
+                "const NATIVE_MAX_TURNS = SPEC.planning_limits?.native_max_turns ?? 12",
+                source,
+            )
+            self.assertIn('"native_max_turns":12', source)
+            self.assertIn("reserve the remaining turns for the structured result", source)
             self.assertIn("external_node_timeout_seconds", source)
             checked = subprocess.run(
                 ["node", "--check", str(script)],

@@ -91,7 +91,8 @@ Create a compact planning request:
   ],
   "context": {},
   "planning_budget_usd": null,
-  "planning_node_timeout_seconds": 180
+  "planning_node_timeout_seconds": 180,
+  "planning_native_max_turns": 12
 }
 ```
 

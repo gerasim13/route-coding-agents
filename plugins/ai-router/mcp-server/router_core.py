@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
 
-WORKFLOW_PROTOCOL_VERSION = 11
+WORKFLOW_PROTOCOL_VERSION = 12
 
 
 @dataclass(frozen=True)
@@ -1242,9 +1242,20 @@ def validate_planning_request(request: Any) -> dict[str, Any]:
         errors.append(
             "planning_node_timeout_seconds must be between 30 and 300"
         )
+    normalized.setdefault("planning_native_max_turns", 12)
+    native_max_turns = normalized["planning_native_max_turns"]
+    if (
+        not isinstance(native_max_turns, int)
+        or isinstance(native_max_turns, bool)
+        or not 8 <= native_max_turns <= 32
+    ):
+        errors.append("planning_native_max_turns must be between 8 and 32")
     normalized["planning_limits"] = {
         "external_node_timeout_seconds": (
             planning_timeout if isinstance(planning_timeout, int) else 180
+        ),
+        "native_max_turns": (
+            native_max_turns if isinstance(native_max_turns, int) else 12
         ),
         "macro_rounds": 0 if planning_mode == "wave" else 2,
         "tactical_corrections": 1,

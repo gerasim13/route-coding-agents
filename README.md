@@ -9,7 +9,7 @@ visible Claude Code Dynamic Workflows:
   evidence against a named invariant;
 - only the next one or two tasks detailed at a time;
 - deterministic planning bounds: one macro repair, one tactical repair,
-  180 seconds per external attempt, and eight native-agent turns;
+  180 seconds per external attempt, and twelve native-agent turns by default;
 - at most two complete planning graphs per cycle: initial plus one finalizing
   pass after one consolidated user-authority question;
 - risk-gated adversarial grill for strong/frontier architecture;
@@ -93,7 +93,12 @@ gate active, so it cannot silently fall back to `codex exec`. After a plugin upg
 inside the same session.
 Use `/ai-router:usage` for routed external usage and known API cost.
 
-Claude's auto mode may accept the Workflow card through its classifier. Switch out of auto mode before launch when you want a mandatory manual click.
+Claude Auto mode is intentionally rejected before a registered Workflow
+launch: its background classifier can otherwise block visible
+Agent-to-external-MCP delegation only after the graph has started and spent
+tokens. Switch only the current Claude session out of Auto mode (for example
+with Shift+Tab), then relaunch the same registered `scriptPath`; no replanning
+or new router session is required.
 
 ## Install the portable skill
 

@@ -12,7 +12,7 @@ const EXTERNAL_NODE_TIMEOUT_SECONDS = Math.min(
   SPEC.planning_limits?.external_node_timeout_seconds || 180,
   300,
 )
-const NATIVE_MAX_TURNS = 8
+const NATIVE_MAX_TURNS = SPEC.planning_limits?.native_max_turns ?? 12
 const FINALIZING_PASS = SPEC.decision_policy === 'finalize_with_assumptions'
 const forcedAssumptions = []
 const DECISION_INSTRUCTION = FINALIZING_PASS
@@ -406,6 +406,8 @@ async function runNative(route, prompt, label, phaseName, schema, agentType = 'a
       '',
       `Work read-only in ${SPEC.working_directory}.`,
       'Never edit files, create worktrees, change Git state, or run implementation.',
+      `Your hard budget is ${NATIVE_MAX_TURNS} turns. Stop repository exploration no later than turn ${Math.max(1, NATIVE_MAX_TURNS - 2)} and reserve the remaining turns for the structured result.`,
+      'A concise result with explicit uncertainties is valid. Losing all evidence by reaching the turn limit without returning the structured object is not.',
       'Return exactly the requested structured object with route_status=OK and route_error=null.',
     ].join('\n'),
     withNativeEffort(route, {

@@ -377,6 +377,157 @@ class AdaptiveSessionTests(unittest.TestCase):
             self.assertEqual(blocked["state"], "BLOCKED")
             self.assertIn("PLANNING_CONVERGENCE_BUG", json.dumps(blocked))
 
+    def test_provider_blocked_planning_is_recoverable_in_same_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            state = root / "state"
+            session = adaptive_core.start_session("Recover provider failure", str(repo), state)
+            script = state / "planning.js"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text("return {}\n", encoding="utf-8")
+            adaptive_core.register_compiled_workflow(
+                session["session_id"],
+                "planning",
+                compilation_id="planning-retry",
+                workflow_id="planning-retry",
+                script_path=str(script),
+                script_sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
+                root=state,
+            )
+            transcript = state / "main.jsonl"
+            adaptive_core.record_workflow_launch(
+                working_directory=str(repo),
+                script_path=str(script),
+                transcript_path=str(transcript),
+                run_id="wf_provider_blocked",
+                root=state,
+            )
+            record = transcript.with_suffix("") / "workflows" / "wf_provider_blocked.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(
+                json.dumps(
+                    {
+                        "status": "completed",
+                        "result": {
+                            "status": "BLOCKED",
+                            "blocker": "PROVIDER_BLOCKED:discovery:no valid result",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            recovered = adaptive_core.session_status(
+                session_id=session["session_id"],
+                root=state,
+            )
+            self.assertEqual(recovered["state"], "PLANNING")
+            self.assertEqual(recovered["controller"]["planning"]["status"], "failed")
+            self.assertIn(
+                "PROVIDER_BLOCKED",
+                recovered["controller"]["planning"]["retryable_failure"],
+            )
+            policy = adaptive_core.planning_compilation_policy(
+                session["session_id"],
+                state,
+            )
+            self.assertEqual(policy["planning_pass"], 1)
+
+    def test_old_provider_blocked_terminal_session_reopens_on_resume(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            state = root / "state"
+            session = adaptive_core.start_session("Resume old failure", str(repo), state)
+            session_path = state / "sessions" / f"{session['session_id']}.json"
+            payload = json.loads(session_path.read_text(encoding="utf-8"))
+            payload["state"] = "BLOCKED"
+            payload["controller"]["planning"] = {
+                "kind": "planning",
+                "status": "completed",
+                "result_status": "BLOCKED",
+                "planning_pass": 2,
+                "protocol_version": adaptive_core.CONTROLLER_PROTOCOL_VERSION,
+            }
+            payload["checkpoints"].append(
+                {
+                    "from": "PLANNING",
+                    "to": "BLOCKED",
+                    "at": "2026-07-27T11:36:39+00:00",
+                    "summary": "old provider failure",
+                    "data": {"blocker": "PROVIDER_BLOCKED:discovery"},
+                    "automatic": True,
+                }
+            )
+            session_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            resumed = adaptive_core.start_session(
+                "A replacement prompt must not replace the campaign",
+                str(repo),
+                state,
+            )
+            self.assertTrue(resumed["resumed"])
+            self.assertEqual(resumed["session_id"], session["session_id"])
+            self.assertEqual(resumed["state"], "PLANNING")
+            self.assertEqual(resumed["controller"]["planning_pass"], 2)
+
+    def test_inactive_running_workflow_is_released_for_same_session_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            state = root / "state"
+            session = adaptive_core.start_session("Release stale workflow", str(repo), state)
+            script = state / "planning.js"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text("return {}\n", encoding="utf-8")
+            adaptive_core.register_compiled_workflow(
+                session["session_id"],
+                "planning",
+                compilation_id="planning-stale",
+                workflow_id="planning-stale",
+                script_path=str(script),
+                script_sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
+                root=state,
+            )
+            transcript = state / "main.jsonl"
+            adaptive_core.record_workflow_launch(
+                working_directory=str(repo),
+                script_path=str(script),
+                transcript_path=str(transcript),
+                run_id="wf_stale",
+                root=state,
+            )
+            record = transcript.with_suffix("") / "workflows" / "wf_stale.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"status": "running"}), encoding="utf-8")
+            os.utime(record, (1, 1))
+            session_path = state / "sessions" / f"{session['session_id']}.json"
+            payload = json.loads(session_path.read_text(encoding="utf-8"))
+            payload["controller"]["planning"]["launched_at"] = "1970-01-01T00:00:01+00:00"
+            payload["controller"]["planning"]["compiled_at"] = "1970-01-01T00:00:01+00:00"
+            session_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            policy = adaptive_core.planning_compilation_policy(
+                session["session_id"],
+                state,
+            )
+            self.assertEqual(policy["planning_pass"], 1)
+            status = adaptive_core.session_status(
+                session_id=session["session_id"],
+                root=state,
+            )
+            planning = status["controller"]["planning"]
+            self.assertEqual(planning["status"], "failed")
+            self.assertEqual(planning["runtime_status"], "stale")
+            self.assertEqual(planning["retryable_failure"], "STALE_WORKFLOW")
+
     def test_blocked_router_session_still_denies_direct_codex_by_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -731,6 +882,18 @@ class AdaptiveSessionTests(unittest.TestCase):
                 state,
             )
             self.assertTrue(registered["allow"])
+            auto_mode = adaptive_core.controller_tool_decision(
+                {
+                    **main_hook,
+                    "permission_mode": "auto",
+                    "tool_name": "Workflow",
+                    "tool_input": {"scriptPath": str(script)},
+                },
+                state,
+            )
+            self.assertFalse(auto_mode["allow"])
+            self.assertIn("did not launch", auto_mode["reason"])
+            self.assertIn("same registered scriptPath", auto_mode["reason"])
             script.write_text("tampered\n", encoding="utf-8")
             tampered = adaptive_core.controller_tool_decision(
                 {

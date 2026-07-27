@@ -107,8 +107,18 @@ GENERATED_DIRS = {
     "target",
 }
 CONTROLLER_MODE = "workflow-only"
-CONTROLLER_PROTOCOL_VERSION = 11
+CONTROLLER_PROTOCOL_VERSION = 12
 MAX_PLANNING_PASSES = 2
+WORKFLOW_STALE_AFTER_SECONDS = 15 * 60
+RETRYABLE_WORKFLOW_BLOCKER_PREFIXES = (
+    "CONTEXT_OVERFLOW",
+    "CONTEXT_TOO_LARGE",
+    "MODEL_UNAVAILABLE",
+    "NATIVE_AGENT_OUTPUT_MISSING",
+    "PROVIDER_BLOCKED",
+    "PROVIDER_UNAVAILABLE",
+    "STALE_WORKFLOW",
+)
 CONTROLLER_BLOCKED_TOOLS = {
     "Agent",
     "Bash",
@@ -818,8 +828,10 @@ def start_session(objective: str, working_directory: str, root: Path | None = No
             existing = json.loads(existing_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, ValueError):
             existing = {}
+        upgraded = _upgrade_session(existing)
+        recovered = _recover_retryable_terminal(existing)
         if existing.get("state") in ACTIVE_STATES:
-            if _upgrade_session(existing):
+            if upgraded or recovered:
                 existing["updated_at"] = _utc_now()
                 _atomic_json(existing_path, existing)
             return _session_summary(existing, resumed=True)
@@ -849,7 +861,11 @@ def _load_session(session_id: str, state: Path) -> tuple[Path, dict[str, Any]]:
     if not session_path.is_file():
         raise ValueError("adaptive session was not found")
     payload = json.loads(session_path.read_text(encoding="utf-8"))
-    _upgrade_session(payload)
+    upgraded = _upgrade_session(payload)
+    recovered = _recover_retryable_terminal(payload)
+    if upgraded or recovered:
+        payload["updated_at"] = _utc_now()
+        _atomic_json(session_path, payload)
     return session_path, payload
 
 
@@ -876,6 +892,49 @@ def _append_automatic_checkpoint(
     payload["checkpoints"] = payload["checkpoints"][-200:]
 
 
+def _retryable_workflow_blocker(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    blocker = value.strip().upper()
+    return any(
+        blocker == prefix or blocker.startswith(f"{prefix}:")
+        for prefix in RETRYABLE_WORKFLOW_BLOCKER_PREFIXES
+    )
+
+
+def _recover_retryable_terminal(payload: dict[str, Any]) -> bool:
+    if payload.get("state") != "BLOCKED":
+        return False
+    controller = payload.get("controller")
+    if not isinstance(controller, dict):
+        return False
+    planning = controller.get("planning")
+    if not isinstance(planning, dict) or planning.get("result_status") != "BLOCKED":
+        return False
+    blocker = planning.get("blocker")
+    if not _retryable_workflow_blocker(blocker):
+        checkpoints = payload.get("checkpoints")
+        last_checkpoint = checkpoints[-1] if isinstance(checkpoints, list) and checkpoints else {}
+        data = last_checkpoint.get("data") if isinstance(last_checkpoint, dict) else {}
+        blocker = data.get("blocker") if isinstance(data, dict) else None
+    if not _retryable_workflow_blocker(blocker):
+        return False
+    planning["status"] = "failed"
+    planning["retryable_failure"] = str(blocker)
+    planning["failed_at"] = _utc_now()
+    _append_automatic_checkpoint(
+        payload,
+        "PLANNING",
+        "reopened a recoverable planning workflow failure in the same session",
+        {
+            "run_id": planning.get("run_id"),
+            "blocker": blocker,
+            "recovery": "recompile the same planning pass after correcting runtime availability",
+        },
+    )
+    return True
+
+
 def _workflow_record_path(contract: dict[str, Any]) -> Path | None:
     transcript_path = contract.get("transcript_path")
     run_id = contract.get("run_id")
@@ -896,6 +955,67 @@ def _workflow_agent_directory(contract: dict[str, Any]) -> Path | None:
     if transcript.suffix == ".jsonl":
         transcript = transcript.with_suffix("")
     return transcript / "subagents" / "workflows" / run_id
+
+
+def _iso_timestamp(value: Any) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _workflow_last_activity(
+    contract: dict[str, Any],
+    record_path: Path | None,
+) -> float | None:
+    timestamps = [
+        timestamp
+        for timestamp in (
+            _iso_timestamp(contract.get("launched_at")),
+            _iso_timestamp(contract.get("compiled_at")),
+        )
+        if timestamp is not None
+    ]
+    candidates = [record_path, _workflow_agent_directory(contract)]
+    for candidate in candidates:
+        if candidate is None or not candidate.exists():
+            continue
+        try:
+            timestamps.append(candidate.stat().st_mtime)
+            if candidate.is_dir():
+                for child in list(candidate.iterdir())[:512]:
+                    if child.is_file():
+                        timestamps.append(child.stat().st_mtime)
+        except OSError:
+            continue
+    return max(timestamps) if timestamps else None
+
+
+def _mark_stale_workflow(
+    payload: dict[str, Any],
+    contract: dict[str, Any],
+    kind: str,
+    state: Path,
+) -> None:
+    contract["status"] = "failed"
+    contract["runtime_status"] = "stale"
+    contract["result_status"] = "RETRYABLE_FAILURE"
+    contract["retryable_failure"] = "STALE_WORKFLOW"
+    contract["failed_at"] = _utc_now()
+    _append_automatic_checkpoint(
+        payload,
+        "PLANNING" if kind == "planning" else "EXECUTING",
+        f"registered {kind} workflow became inactive and was released for same-session retry",
+        {
+            "run_id": contract.get("run_id"),
+            "blocker": "STALE_WORKFLOW",
+            "inactivity_seconds": WORKFLOW_STALE_AFTER_SECONDS,
+        },
+    )
+    if kind == "execution":
+        _release_workflow_lease(payload, state)
 
 
 def _registered_workflow_agent_kind(
@@ -946,14 +1066,29 @@ def _reconcile_controller(payload: dict[str, Any], state: Path) -> bool:
         }:
             continue
         record_path = _workflow_record_path(contract)
+        last_activity = _workflow_last_activity(contract, record_path)
+        stale = (
+            last_activity is not None
+            and time.time() - last_activity > WORKFLOW_STALE_AFTER_SECONDS
+        )
         if record_path is None or not record_path.is_file():
+            if stale:
+                _mark_stale_workflow(payload, contract, kind, state)
+                changed = True
             continue
         try:
             record = json.loads(record_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
+            if stale:
+                _mark_stale_workflow(payload, contract, kind, state)
+                changed = True
             continue
         runtime_status = str(record.get("status", "")).lower()
         if runtime_status not in {"completed", "failed", "cancelled", "canceled"}:
+            if stale:
+                _mark_stale_workflow(payload, contract, kind, state)
+                changed = True
+                continue
             if contract.get("status") != "running":
                 contract["status"] = "running"
                 changed = True
@@ -1025,12 +1160,28 @@ def _reconcile_controller(payload: dict[str, Any], state: Path) -> bool:
                         },
                     )
             elif result_status == "BLOCKED":
-                _append_automatic_checkpoint(
-                    payload,
-                    "BLOCKED",
-                    "registered planning workflow exhausted its evidence-based planning path",
-                    {"run_id": contract.get("run_id"), "blocker": result.get("blocker")},
-                )
+                blocker = result.get("blocker")
+                contract["blocker"] = _sanitize_json(blocker)
+                if _retryable_workflow_blocker(blocker):
+                    contract["status"] = "failed"
+                    contract["retryable_failure"] = str(blocker)
+                    contract["failed_at"] = _utc_now()
+                    _append_automatic_checkpoint(
+                        payload,
+                        "PLANNING",
+                        "registered planning workflow failed recoverably and may be recompiled in the same session",
+                        {
+                            "run_id": contract.get("run_id"),
+                            "blocker": blocker,
+                        },
+                    )
+                else:
+                    _append_automatic_checkpoint(
+                        payload,
+                        "BLOCKED",
+                        "registered planning workflow exhausted its evidence-based planning path",
+                        {"run_id": contract.get("run_id"), "blocker": blocker},
+                    )
         else:
             if result_status == "VERIFIED":
                 _append_automatic_checkpoint(
@@ -1161,6 +1312,13 @@ def _recovery_directive(payload: dict[str, Any]) -> str:
             )
         if planning.get("status") in {"launched", "running"}:
             return prefix + "Wait for the registered Planning Workflow and inspect it through /workflows."
+        if planning.get("status") == "failed" and planning.get("retryable_failure"):
+            return (
+                prefix
+                + "The previous Planning Workflow failed recoverably. Recompile the same "
+                "planning pass in this session after correcting runtime availability; "
+                "do not restart the campaign or bypass the graph."
+            )
         if planning.get("status") == "completed" and planning.get("result_status") == "PLAN_READY":
             return prefix + "Prepare the exact returned RoutePlan; its digest must match the registered result."
         return prefix + "Compile and launch a registered Planning Workflow through MCP."
@@ -1607,6 +1765,17 @@ def controller_tool_decision(
             return {
                 "allow": False,
                 "reason": "Registered Workflow script is missing or its digest changed; recompile it through MCP.",
+            }
+        if str(hook_input.get("permission_mode") or "").lower() == "auto":
+            return {
+                "allow": False,
+                "reason": (
+                    "AI Router did not launch this Workflow because Claude Auto mode "
+                    "can block visible Agent-to-external-MCP delegation after work starts. "
+                    "Switch only this Claude session out of Auto mode (for example with "
+                    "Shift+Tab), then launch the same registered scriptPath again. "
+                    "No replanning, new session, or router bypass is required."
+                ),
             }
         return {"allow": True, "reason": f"registered {kind} workflow"}
     direct_generation_mcp = tool_name.startswith(DIRECT_GENERATION_MCP_PREFIXES)

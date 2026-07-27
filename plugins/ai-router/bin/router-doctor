@@ -18,6 +18,7 @@ failures=0
 pass() { printf 'PASS %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; failures=$((failures + 1)); }
 skip() { printf 'SKIP %s\n' "$1"; }
+warn() { printf 'WARN %s\n' "$1"; }
 
 for command_name in jq opencode codex claude python3 rtk; do
   if command -v "$command_name" >/dev/null 2>&1; then pass "command $command_name"; else fail "command $command_name missing"; fi
@@ -64,6 +65,11 @@ if [[ -r "$claude_settings" ]] && jq empty "$claude_settings" >/dev/null 2>&1; t
     | all($required[]; . as $tool | $allowed | index($tool))
   ' "$claude_settings" >/dev/null 2>&1; then pass 'Claude AI Router MCP allowlist'; else fail 'Claude AI Router MCP tools not allowlisted (run router-configure)'; fi
   if jq -e --arg hook "$claude_rtk_hook" '.hooks.PreToolUse[]? | select(.matcher == "Bash") | .hooks[]? | select(.command == $hook)' "$claude_settings" >/dev/null 2>&1; then pass 'Claude RTK PreToolUse hook'; else fail 'Claude RTK PreToolUse hook missing'; fi
+  if jq -e '.permissions.defaultMode == "auto"' "$claude_settings" >/dev/null 2>&1; then
+    warn 'Claude default mode is Auto; AI Router will fail fast before Workflow launch until the current session is switched out of Auto'
+  else
+    pass 'Claude default permission mode is compatible with AI Router Workflow launch'
+  fi
 else
   fail 'Claude settings missing or invalid'
 fi
