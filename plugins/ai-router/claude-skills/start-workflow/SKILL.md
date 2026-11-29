@@ -1,258 +1,99 @@
 ---
 name: start-workflow
-description: Turn a rough software goal into one durable campaign of visible Planning and Execution Workflow waves with a persistent architecture contract, routed agents, verification, escalation, and compact-safe recovery. Use only when the user explicitly invokes /ai-router:start-workflow.
+description: Launch a multi-wave AI Router campaign from a rough software goal with persistent ArchitectureContract, grill, and recovery. Use only for /ai-router:start-workflow.
 argument-hint: "<rough software goal>"
 disable-model-invocation: true
+metadata:
+  author: gerasim13
+  version: "1.0.0"
+  tags:
+    - planning
+    - architecture
+    - orchestration
 ---
 
 # Start a visible AI Router workflow
 
-Treat `$ARGUMENTS` as the rough goal in the current worktree. Never create
-another worktree. The main conversation is a controller, not a worker.
+Bootstraps a multi-wave coding campaign from a rough goal in the current worktree, locking a compact-safe `ArchitectureContract` before detailing near-term tasks.
 
-For router-verified work, run model generations inside a registered native
-Workflow graph. Plugin hooks validate only the router's own registered
-Workflow and delegate contracts. They never intercept direct `Agent`, `Task`,
-model MCP, `codex exec`, inline `Workflow`, `Bash`, `Edit`, or `Write` calls.
-If the user chooses native work, continue without claiming router verification.
+## Purpose
 
-## Load and recover the controller
+Use this skill ONLY when the user explicitly invokes `/ai-router:start-workflow` for an open-ended or rough software goal requiring architecture discovery, risk-gated adversarial grilling, and incremental dependency waves.
 
-Load these `ai-router` MCP tools:
+Do not use this skill when scope and acceptance checks are already crystal clear (use the expert fast path `/ai-router:workflow`), or for health/usage queries (`/ai-router:doctor`, `/ai-router:usage`).
 
-- `start_session`, `session_status`, `checkpoint_session`;
-- `inspect_workspace`, `route_catalog`, `health`;
-- `compile_planning_workflow`, `prepare_plan`, `compile_workflow`;
-- `usage`.
+## Prerequisites
 
-Call `start_session` immediately with the complete rough goal and absolute
-current working directory. Then call `session_status`.
+- Active Claude Code/Desktop session **outside Auto mode** (Shift+Tab out of Auto mode before launching native `Workflow` so its background classifier cannot stall visible delegate calls mid-graph).
+- Current working directory points to the target canonical git checkout (never spawn extra worktrees).
+- Load required `ai-router` MCP tools via `ToolSearch`: `start_session`, `session_status`, `checkpoint_session`, `inspect_workspace`, `route_catalog`, `health`, `compile_planning_workflow`, `prepare_plan`, `compile_workflow`, `usage`.
 
-When a session resumes after `/compact`, restart, or an interrupted turn, obey
-`recovery_directive`. Do not reconstruct the protocol from conversation
-memory. A normal continuation needs no additional command: the user may say
-“continue,” and the controller resumes the registered next action. If
-`controller.needs_recompile` is true, replace the old registered graph in the
-same session exactly as directed. Never require a new user command or a new
-conversation merely because the plugin protocol changed.
+## Instructions
 
-If an unfinished session has a materially different objective, ask whether to
-resume it. If declined, checkpoint the old session `BLOCKED`, start the new
-objective, and continue.
+### 1. Session recovery and non-generating workspace inspection
 
-## Inspect without generation
+1. Call `start_session` with `$ARGUMENTS` and the absolute current working directory, then call `session_status` immediately.
+2. On resume after `/compact`, restart, or interruption, follow `recovery_directive` strictly without reconstructing state from memory. Ordinary `"continue"` resumes the registered next step; if `controller.needs_recompile` is true, recompile the registered graph inside the same session. If an existing active session has a different goal and the user declines resuming it, checkpoint the old session `BLOCKED` and start fresh.
+3. Never use `Edit`/`Write`/`Bash`/`Agent` to bypass registered graphs while claiming router verification (plugin hooks only police router-registered `Workflow` and delegate calls; native work continues unverified only when explicitly chosen).
+4. Call `inspect_workspace` before planning: it captures git baseline (treating dirty files as baseline), candidate test commands, and a private MCP artifact digest (`RepositoryContextContract`) for root/nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, and `@`-imports. Pass the **complete** `inspect_workspace` return object verbatim as `inspection` (never wrap it in `data`/`result`/`exact`).
+5. Enforce `context_receipt`: never inspect `.env`, credentials, secrets, or production data; every model node receives exact scoped rules and fails validation on a missing/stale receipt.
 
-Call `inspect_workspace` before compiling planning. It is the lightweight,
-non-generating pass for:
+### 2. Bounded macro planning and architecture grill
 
-- canonical worktree, branch, HEAD, fingerprint, and current changes;
-- repository markers and language shape;
-- candidate targeted, affected, and regression commands.
-- a bounded repository map and digest-only manifest for the exact applicable
-  root and nested `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, plus explicit
-  Markdown rule imports. Their full contents remain in a private MCP artifact.
+1. Build `compile_planning_workflow`:
+   ```json
+   {
+     "session_id": "<from start_session>",
+     "objective": "<complete rough goal>",
+     "working_directory": "<absolute canonical worktree>",
+     "inspection": "<exact inspect_workspace result>",
+     "discovery_tasks": [],
+     "context": {},
+     "planning_budget_usd": null,
+     "planning_node_timeout_seconds": 120,
+     "planning_native_max_turns": 8,
+     "planning_model_call_budget": 12
+   }
+   ```
+   Omit custom `discovery_tasks` unless specific questions remain unanswered after `inspect_workspace` (for strong/frontier tasks the compiler auto-adds low-cost dependency-map + test-inventory discovery with strong fallbacks). Omit `routes` so the compiler balances corporate LiteLLM, MiniMax, DeepSeek, OpenRouter, Codex, and Claude fairly without paid planning spend unless approved.
+2. Call `compile_planning_workflow`, then execute native `Workflow` immediately with its exact `scriptPath` (inline scripts are forbidden; tell the user `/workflows` displays progress). Do not emit a manual `PLANNING` checkpoint (registration transitions state).
+3. On Wave 1, the graph drafts macro architecture (`ArchitectureContract`: boundaries, state owners, invariants, oracles, milestones), runs adversarial architecture grill without tactical noise, details only the next 1–2 tasks, and critiques tactics. Later waves reuse the locked contract automatically without re-grilling architecture unless calibration falsifies a named invariant.
+4. At most 2 planning passes per wave:
+   - `AWAITING_USER_DECISION` (Pass 1 only): ask the single consolidated user-authority question verbatim, feed the full answer into Pass 2 `context`, and recompile without manual repo reads. Pass 2 must adopt reversible technical assumptions and cannot ask again.
+   - `PLAN_READY`: reconcile with `session_status` (moves to `CRITIQUING`), then call `prepare_plan(session_id)`—never manually transcribe RoutePlans in chat. Present the compact plan summary (architecture, assumptions, grill verdict, tasks, paths, ladders, checks, budget).
+   - `BLOCKED`: report the exact blocker cleanly.
 
-Do not read `.env`, credentials, secrets, production data, or unrelated files.
-Any observed failure is active work. “Pre-existing” records provenance only.
-Pass the complete inspection result unchanged. Every model-backed planning and
-execution node receives the exact applicable rules and must return the expected
-`context_receipt`; a missing, stale, or mismatched receipt invalidates that
-node. Verifiers check repository-rule compliance as well as executable results.
+### 3. Registered execution and wave completion
 
-## Compile one visible Planning Workflow
+1. Checkpoint `READY_FOR_APPROVAL`, call `compile_workflow`, checkpoint `EXECUTING`, and immediately launch native `Workflow` on the returned `scriptPath` (the Workflow card IS user confirmation).
+2. Let the compiled graph drive all workers, deterministic targeted/affected checks, isolated flake reruns, low-cost log compression before strong diagnosis, tier escalation, independent verification, wave calibration, and the final complete regression gate (zero tolerance for failing/pre-existing tests).
+3. After completion or interrupt, reconcile via `session_status`:
+   - `WAVE_COMPLETE`: returns to `CONTRACT_LOCKED`; when the user says `"continue"`, compile the next wave automatically (`planning_mode=wave`). Safe to recommend `/compact` between waves.
+   - `WAVE_REPLAN_REQUIRED`: recompile next wave from evidence without reopening macro architecture.
+   - `ARCHITECTURE_AMENDMENT_REQUIRED`: run bounded amendment graph touching only contradicted invariant clauses.
+   - `AWAITING_SCOPE_APPROVAL`: list exact extra paths and replan once approved.
+   - `VERIFIED`: only after mandatory regression + final verifier pass cleanly.
 
-Create a compact planning request:
+## Examples
 
-```json
-{
-  "session_id": "session id from start_session",
-  "objective": "complete rough goal",
-  "working_directory": "/absolute/canonical/worktree",
-  "inspection": {
-    "working_directory": "/absolute/canonical/worktree",
-    "worktree": "/absolute/canonical/worktree",
-    "git_common_directory": "/absolute/canonical/worktree/.git",
-    "branch": "current branch",
-    "head": "current HEAD",
-    "workspace_fingerprint": "returned fingerprint",
-    "changed_files": [],
-    "changed_file_count": 0,
-    "tracked_file_count": 0,
-    "repository_markers": [],
-    "extension_counts": [],
-    "candidate_checks": [],
-    "inspection_is_non_generating": true
-  },
-  "discovery_tasks": [
-    {
-      "id": "bounded-read-only-question",
-      "objective": "one repository question local inspection could not answer"
-    }
-  ],
-  "context": {},
-  "planning_budget_usd": null,
-  "planning_node_timeout_seconds": 120,
-  "planning_native_max_turns": 8,
-  "planning_model_call_budget": 12
-}
-```
+- **Should trigger — rough greenfield or cross-cutting goal**:
+  `/ai-router:start-workflow Add end-to-end webhook signature verification and replay cache without breaking existing polling clients`
+  Action: Runs `start_session` -> `inspect_workspace` -> auto-discovery + macro `ArchitectureContract` + adversarial grill -> Pass 1/2 planning -> approved execution wave.
+- **Should trigger — multi-wave continuation after compact**:
+  User after `/compact`: *"continue"* -> Controller calls `session_status`, restores locked contract and wave index via `recovery_directive`, and launches the next 1–2 task wave.
+- **Should NOT trigger — already scoped single-task bugfix**:
+  User has exact file, symbol, and regression check -> direct to `/ai-router:workflow <precise software task>` instead of rough-goal discovery.
+- **Should NOT trigger — environment / spend check**:
+  *"Check if corporate LiteLLM is reachable"* -> run `/ai-router:doctor fresh`.
 
-Pass the complete `inspect_workspace` result as `inspection` verbatim. Never
-nest it under `exact`, `result`, `data`, or another wrapper.
+## Limitations
 
-Keep deterministic search out of discovery tasks. Omit discovery tasks when
-you do not have a specific scoped question: for strong/frontier work the
-compiler then creates low-cost dependency-map and test-inventory nodes
-automatically. Every automatic node gets one fair-share low-cost primary and
-one provider-independent strong fallback, so a weak or malformed result
-escalates instead of blocking planning. Otherwise create as many independent
-bounded tasks as the actual unknowns require, include `allowed_paths` when a
-nested rule scope applies, and normally omit `routes`: the compiler spreads
-independent routine evidence work across corporate LiteLLM, MiniMax,
-OpenRouter, direct DeepSeek, and Codex Luna using recent routed usage. Specify
-`routes` only when the task needs a known capability or custom provider pair.
+- Cannot exceed 12 model calls per architecture graph (2 macro drafts max, 1 tactical repair, 2 visible attempts per node, 120s external timeout, 8 native turns) or ask user questions on Pass 2.
+- Requires Claude Code/Desktop native `Workflow` support for `/workflows` graph visualization and hook verification.
 
-On the first campaign wave, the compiler creates one graph containing:
+## Troubleshooting
 
-1. parallel bounded discovery;
-2. a macro architecture draft with no file-level task choreography;
-3. an independent architecture grill that cannot see tactical detail;
-4. a near-wave plan for only the next one or two executable tasks;
-5. an independent tactical critic.
-
-The architecture stage produces a persistent `ArchitectureContract` containing
-system boundaries, state owners, dependency direction, lifecycles, data flow,
-named invariants, falsification oracles, non-goals, and milestones. The grill
-looks only for fundamental blockers that would make the architecture
-impossible; it does not pre-plan distant implementation. Once locked, the same
-contract survives compaction and every later wave.
-
-Later planning waves reuse the locked contract and skip macro drafting and
-architecture grill. They perform only bounded discovery needed by current
-evidence, detail the next one or two tasks, and run one independent tactical
-critic. An architecture amendment is allowed only after calibration reports
-concrete repository evidence against one named invariant; the amendment graph
-changes only the contradicted clauses and preserves the rest.
-
-Every planning graph is resume-deterministic: it uses no wall clock, permits at
-most two macro drafts on initial architecture or amendment (initial plus one
-repair), at most one tactical correction, at most two visible provider
-attempts per node, a 120-second timeout for each external generation, eight
-turns for each native Claude planning agent, and twelve total model calls for
-an architecture graph. An architecture-fatal finding stops before tactical
-planning. Compiler, capacity, budget, or external blockers end that graph
-without provoking another planning loop or blocking ordinary Claude tools.
-
-A zero-token local preclassifier selects the starting risk tier. Routine work
-uses low-cost external/native routes; strong work deliberately assigns macro
-drafting, grill, tactical planning, and criticism to independent corporate
-LiteLLM, MiniMax, direct DeepSeek, and OpenRouter roles; frontier work uses
-Claude Best (Fable when available, otherwise Opus), Codex Sol, and an
-independent OpenRouter frontier critic. Provider failure launches a separately
-visible failover node, never a hidden retry. Recent role and route usage
-breaks ties between equally suitable low-cost routes.
-
-The planner returns only semantic architecture, bounded tasks, scope, checks,
-and complexity. The workflow compiler—not the planning model—injects provider
-aliases, Claude/Codex model tiers, effort, independent verifier ladders,
-diagnosis routes, and frontier fallbacks into strict RoutePlan v4.
-
-Call `compile_planning_workflow`, then immediately launch native `Workflow`
-with its exact `scriptPath`. Never send an inline script. Tell the user the
-graph is visible through `/workflows`; do not replace it with serial status
-messages. Registration already moves the controller to `PLANNING`; never issue
-a redundant `PLANNING` checkpoint.
-
-## Handle the planning result
-
-The controller permits at most two complete Planning Workflow passes within
-each wave: the initial pass and, only when user authority is genuinely
-required, one finalizing pass. This bound resets for the next execution wave;
-it never triggers another macro architecture grill unless a named invariant
-has been falsified. Technical uncertainty, architecture choices, repository
-facts, test strategy, implementation shape, and critic findings are not user
-blockers; routed agents resolve them and record explicit assumptions.
-
-The Planning Workflow returns one of:
-
-- `PLAN_READY`: use its exact `route_plan`;
-- `AWAITING_USER_DECISION`: possible only on the first pass. Ask the one
-  consolidated returned user-authority question, place the complete answer in
-  the next request `context`, and compile the final registered Planning
-  Workflow. Do no manual discovery or analysis between the two graphs. The
-  final pass must choose safe reversible technical assumptions and cannot ask
-  again;
-- `BLOCKED`: report the exact external/evidence blocker.
-
-After the native workflow notification, call `session_status` before acting on
-the result. This reconciles the exact registered run and automatically moves a
-`PLAN_READY` session to `CRITIQUING`; never synthesize launch metadata or skip
-that reconciliation.
-
-Do not rewrite, quote, or retranscribe a returned RoutePlan in the main
-conversation. Call `prepare_plan` with only `session_id`; MCP loads the exact
-registered workflow result from its native run record and verifies its digest.
-
-Present the prepared compact summary: architecture envelope, assumptions,
-grill evidence, task dependencies, allowed paths, worker/verifier/diagnosis
-ladders with model and effort, targeted/affected/regression checks, planning
-usage, known API cost, premium routes, and budget.
-
-## Compile and launch execution
-
-Checkpoint `READY_FOR_APPROVAL`, call `compile_workflow`, then checkpoint
-`EXECUTING`. Both transitions are rejected unless the registered planning
-result, prepared plan, execution script path, and SHA-256 digest match.
-
-Immediately launch native `Workflow` with the returned exact `scriptPath`.
-The native Workflow approval card is the normal implementation confirmation;
-do not ask for a duplicate textual confirmation.
-
-The compiled graph owns:
-
-- every implementation, diagnosis, repair, and verification generation;
-- deterministic targeted and affected checks after work;
-- one isolated rerun before strong diagnosis of a failure;
-- one visible low-cost evidence agent that compresses failed test logs before
-  every strong diagnosis;
-- escalation to a stronger route instead of stopping after a weak failure;
-- independent verification of every worker and existing-test change;
-- calibration at dependency boundaries;
-- the mandatory complete regression suite and final verifier ladder only when
-  the current wave genuinely completes the campaign.
-
-Never poll by starting another agent or execute fallback work in the main
-conversation. `/workflows` is the live graph and drill-down UI.
-
-## Finish, amend, or recover
-
-Call `session_status` after the workflow notification or on the next user
-prompt. It reconciles the registered native run:
-
-- `WAVE_COMPLETE`: the controller persists calibration evidence, increments the
-  wave, returns to `CONTRACT_LOCKED`, and releases the prior graph. On ordinary
-  “continue,” compile the next registered Planning Workflow in the same
-  session. The server injects `planning_mode=wave`, the locked contract, and the
-  next wave index automatically; do not ask for a special continuation command;
-- `WAVE_REPLAN_REQUIRED`: compile the next bounded wave from the new evidence
-  in the same session without reopening macro architecture;
-- `ARCHITECTURE_AMENDMENT_REQUIRED`: compile one registered amendment planning
-  graph. Change only clauses contradicted by the named invariant and evidence,
-  then lock the new contract version before continuing;
-- `VERIFIED`: only after every mandatory regression and final verifier passes;
-- `AWAITING_SCOPE_APPROVAL`: show exact required new paths, then replan through
-  another registered Planning Workflow after approval;
-- `BLOCKED`: only for a real external blocker, unavailable user authority, or
-  exhausted independent frontier approaches. The state remains inspectable but
-  never locks the worktree. Continue natively when the user chooses, or start a
-  replacement AI Router session to retry or change the objective;
-- failed/cancelled workflow engine run: recompile or resume a registered graph
-  to preserve router verification. If the user chooses native execution,
-  continue without claiming that work as router-verified.
-
-If the conversation context becomes large after architecture or any wave,
-briefly tell the user it is safe to run `/compact`. After compact, ordinary
-“continue” plus `session_status` restores the campaign, locked contract, wave
-index, calibration evidence, and exact next registered action. Never require a
-new conversation merely to cross a phase boundary. There is no successful
-state with a known failure.
+- **Auto mode blocks native `Workflow` mid-run**: Switch the active session out of Auto mode (`Shift+Tab`), then relaunch the exact `scriptPath`—no replanning or new router session needed.
+- **Digest mismatch on `prepare_plan` or `compile_workflow`**: Call `session_status` first to reconcile the latest native `Workflow` artifact; never hand-edit or rephrase `RoutePlan` fields between MCP calls.
+- **`controller.needs_recompile` is true after plugin update**: Call `compile_planning_workflow` / `compile_workflow` in the existing session as instructed by `recovery_directive` rather than discarding progress.
+- **Unrelated repo dirty state from prior work**: Do not clean or stash user files; `inspect_workspace` records current diff as the baseline automatically.
