@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: AI Router unit tests & plugin validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run adaptive core and skill documentation unit tests
+        run: |
+          PYTHONPATH=plugins/ai-router/tests python3 -m unittest \
+            test_adaptive_core \
+            test_router_core.DocumentationTests \
+            -v
+
+  skills-tier1:
+    name: SkillEvaluator Tier 1 (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run deterministic Tier 1 skill checks
+        uses: docker://ghcr.io/nvidia/skillevaluator-tier1@sha256:459f7ab610d3c8a5afff5a3a602ae432fb5644e65a7e3c9a9ca9f89cff723399
+        with:
+          args: |
+            bash -euo pipefail -c '
+              for dir in plugins/ai-router/claude-skills/*/; do
+                [ -f "${dir}SKILL.md" ] || continue
+                echo "=== Validating ${dir} ==="
+                skillevaluator validate "${dir%/}" --tiers 1 --no-llm
+              done
+            '
